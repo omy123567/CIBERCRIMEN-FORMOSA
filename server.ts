@@ -8,6 +8,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import Database from 'better-sqlite3';
+import QRCode from 'qrcode';
 import { initialCatalogsList, initialInstitutionalConfig, initialSgpBackup } from './src/db/sgpInitialData.ts';
 import { SisPolDelegacion, SisPolUser } from './src/types/sgp.ts';
 
@@ -70,6 +71,16 @@ function initializeSchema() {
       juzgado TEXT NOT NULL,
       caratula TEXT NOT NULL,
       estado TEXT NOT NULL,
+      tipoOficio TEXT,
+      dependencia TEXT,
+      plazoDias INTEGER,
+      personalAsignado TEXT,
+      prioridad TEXT,
+      fechaElevacion TEXT,
+      horaElevacion TEXT,
+      nroNotaElevacion TEXT,
+      personalRecibeAjeno TEXT,
+      observaciones TEXT,
       customFieldsJson TEXT,
       delegacionId INTEGER NOT NULL
     );
@@ -270,6 +281,18 @@ function initializeSchema() {
       updatedAt INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS trusted_devices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tokenHash TEXT UNIQUE NOT NULL,
+      userId INTEGER NOT NULL,
+      deviceLabel TEXT NOT NULL,
+      userAgent TEXT,
+      ipAddress TEXT,
+      createdAt TEXT NOT NULL,
+      lastUsedAt INTEGER NOT NULL,
+      expiresAt INTEGER NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_expedientes_fecha ON expedientes(fechaIngreso);
     CREATE INDEX IF NOT EXISTS idx_folios_fecha ON folios_numerario(fecha, anio);
     CREATE TABLE IF NOT EXISTS app_settings (
@@ -287,6 +310,8 @@ function initializeSchema() {
     CREATE INDEX IF NOT EXISTS idx_audit_categoria ON audit_logs(categoria);
     CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expiresAt);
     CREATE INDEX IF NOT EXISTS idx_sessions_userId ON sessions(userId);
+    CREATE INDEX IF NOT EXISTS idx_trusted_devices_userId ON trusted_devices(userId);
+    CREATE INDEX IF NOT EXISTS idx_trusted_devices_expiresAt ON trusted_devices(expiresAt);
   `);
 
   // Ensure tipo column exists on moviles and hora exists on charlas if created in earlier version
@@ -304,7 +329,26 @@ function initializeSchema() {
     'ALTER TABLE custom_roles ADD COLUMN canEdit INTEGER NOT NULL DEFAULT 1',
     'ALTER TABLE custom_roles ADD COLUMN readOnly INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE custom_roles ADD COLUMN canExport INTEGER NOT NULL DEFAULT 1',
-    'ALTER TABLE custom_roles ADD COLUMN canResetCounters INTEGER NOT NULL DEFAULT 0'
+    'ALTER TABLE custom_roles ADD COLUMN canResetCounters INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE users ADD COLUMN totpEnabled INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE users ADD COLUMN totpSecretEnc TEXT',
+    'ALTER TABLE users ADD COLUMN totpPendingSecretEnc TEXT',
+    'ALTER TABLE users ADD COLUMN totpBackupCodesJson TEXT',
+    'ALTER TABLE users ADD COLUMN totpLastStep INTEGER',
+    'ALTER TABLE users ADD COLUMN canChangeUserPasswords INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE users ADD COLUMN canManageUser2FA INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE custom_roles ADD COLUMN canChangeUserPasswords INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE custom_roles ADD COLUMN canManageUser2FA INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE expedientes ADD COLUMN tipoOficio TEXT',
+    'ALTER TABLE expedientes ADD COLUMN dependencia TEXT',
+    'ALTER TABLE expedientes ADD COLUMN plazoDias INTEGER',
+    'ALTER TABLE expedientes ADD COLUMN personalAsignado TEXT',
+    'ALTER TABLE expedientes ADD COLUMN prioridad TEXT',
+    'ALTER TABLE expedientes ADD COLUMN fechaElevacion TEXT',
+    'ALTER TABLE expedientes ADD COLUMN horaElevacion TEXT',
+    'ALTER TABLE expedientes ADD COLUMN nroNotaElevacion TEXT',
+    'ALTER TABLE expedientes ADD COLUMN personalRecibeAjeno TEXT',
+    'ALTER TABLE expedientes ADD COLUMN observaciones TEXT'
   ];
   for (const sql of granularCols) {
     try { db.exec(sql); } catch {}
@@ -314,6 +358,8 @@ function initializeSchema() {
   try {
     db.prepare("UPDATE users SET canAdminModules = 1, canCreate = 1, canEdit = 1, readOnly = 0, canExport = 1, canResetCounters = 1 WHERE rol = 'Administrador' OR rol = 'superusuario'").run();
     db.prepare("UPDATE custom_roles SET canAdminModules = 1, canCreate = 1, canEdit = 1, readOnly = 0, canExport = 1, canResetCounters = 1 WHERE nombre = 'Administrador' OR nombre = 'superusuario'").run();
+    db.prepare("UPDATE users SET canChangeUserPasswords = 1, canManageUser2FA = 1 WHERE rol = 'superusuario'").run();
+    db.prepare("UPDATE custom_roles SET canChangeUserPasswords = 1, canManageUser2FA = 1 WHERE nombre = 'superusuario'").run();
   } catch {}
 
   // Seed / ensure all standard & extended roles exist idempotently
@@ -540,11 +586,12 @@ function initializeSchema() {
     `);
 
     for (const u of defaultUsers) {
+      const isSuper = u.rol === 'superusuario';
       insertUser.run(
         u.id,
         u.username,
         u.email,
-        hashPassword(u.password || 'admin123'),
+        isSuper ? hashPassword(u.password || 'admin123') : '',
         u.nombreApellido,
         u.rol,
         u.delegacionId,
@@ -601,11 +648,12 @@ function initializeSchema() {
     console.warn('[Admin user check]:', err);
   }
 
-  // Transparently migrate any legacy plaintext passwords in SQLite to scrypt$ hashes
+  // Transparently migrate any legacy plaintext passwords for Superusuario and remove passwords for all other roles
   try {
-    const allUsers = db.prepare('SELECT id, password FROM users').all() as { id: number; password: string }[];
+    db.prepare("UPDATE users SET password = '' WHERE rol != 'superusuario' AND password != ''").run();
+    const superUsers = db.prepare("SELECT id, password FROM users WHERE rol = 'superusuario'").all() as { id: number; password: string }[];
     const updatePw = db.prepare('UPDATE users SET password = ? WHERE id = ?');
-    for (const u of allUsers) {
+    for (const u of superUsers) {
       if (u.password && !String(u.password).startsWith('scrypt$')) {
         updatePw.run(hashPassword(String(u.password)), u.id);
       }
@@ -642,8 +690,11 @@ function initializeSchema() {
 // Cryptographic, Session & Security Helpers
 // -------------------------------------------------------------
 const SESSION_COOKIE_NAME = 'sispol_sid';
+const TRUSTED_DEVICE_COOKIE_NAME = 'sispol_td';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12h absolute max
 const SESSION_IDLE_MS = 45 * 60 * 1000; // 45m server idle expiry (UI logs out at 30m)
+const TRUSTED_DEVICE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days (1 week) of inactivity
+const CHALLENGE_TTL_MS = 5 * 60 * 1000; // 5 minutes for 2FA challenge
 const MAX_LOGIN_FAILURES = 5;
 const LOGIN_LOCK_MS = 15 * 60 * 1000; // 15 minutes
 
@@ -722,10 +773,13 @@ interface AuthUser {
   readOnly: boolean;
   canExport: boolean;
   canResetCounters: boolean;
+  canChangeUserPasswords: boolean;
+  canManageUser2FA: boolean;
   allowedModules: string[];
   allowedDelegacionIds: number[];
   canAdminModules: boolean;
   allDelegacionesAccess: boolean;
+  totpEnabled: boolean;
 }
 
 interface AuthedRequest extends Request {
@@ -769,10 +823,13 @@ function sanitizeUserRow(u: any): AuthUser {
     readOnly: isReadOnly,
     canExport: isSuper ? true : (u.canExport !== undefined ? Boolean(u.canExport) : true),
     canResetCounters: isSuper ? true : (isReadOnly ? false : Boolean(u.canResetCounters)),
+    canChangeUserPasswords: isSuper ? true : (isReadOnly ? false : Boolean(u.canChangeUserPasswords)),
+    canManageUser2FA: isSuper ? true : (isReadOnly ? false : Boolean(u.canManageUser2FA)),
     allowedModules: isSuper ? allowedModules : allowedModules.filter((m) => m !== 'auditoria'),
     allowedDelegacionIds,
     canAdminModules: isSuper ? true : (isReadOnly ? false : Boolean(u.canAdminModules)),
-    allDelegacionesAccess: roleAllDelegaciones
+    allDelegacionesAccess: roleAllDelegaciones,
+    totpEnabled: Boolean(u.totpEnabled)
   };
 }
 
@@ -796,6 +853,297 @@ function verifySignedToken(signedToken: string): string | null {
 
 function hashToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+// -------------------------------------------------------------
+// TOTP (Google Authenticator RFC 6238) & Trusted Device Helpers
+// -------------------------------------------------------------
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function generateBase32Secret(byteLength = 20): string {
+  const bytes = crypto.randomBytes(byteLength);
+  let bits = 0;
+  let value = 0;
+  let output = '';
+  for (let i = 0; i < bytes.length; i++) {
+    value = (value << 8) | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return output;
+}
+
+function decodeBase32(base32: string): Buffer {
+  const cleaned = base32.toUpperCase().replace(/[\s=-]+/g, '');
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    const idx = BASE32_ALPHABET.indexOf(cleaned[i]);
+    if (idx === -1) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function computeTotpCode(secretBase32: string, stepCounter: number): string {
+  const key = decodeBase32(secretBase32);
+  const msg = Buffer.alloc(8);
+  const high = Math.floor(stepCounter / 0x100000000);
+  const low = stepCounter >>> 0;
+  msg.writeUInt32BE(high, 0);
+  msg.writeUInt32BE(low, 4);
+  const hmac = crypto.createHmac('sha1', key).update(msg).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const binCode =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+  return String(binCode % 1_000_000).padStart(6, '0');
+}
+
+function verifyTotpCode(
+  secretBase32: string,
+  submittedCode: string,
+  lastUsedStep?: number | null
+): { valid: boolean; step?: number } {
+  const cleanCode = String(submittedCode || '').replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(cleanCode)) return { valid: false };
+  const currentStep = Math.floor(Date.now() / 30_000);
+  for (const offset of [-1, 0, 1]) {
+    const step = currentStep + offset;
+    if (typeof lastUsedStep === 'number' && step <= lastUsedStep) continue;
+    const expected = computeTotpCode(secretBase32, step);
+    const a = Buffer.from(cleanCode, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return { valid: true, step };
+    }
+  }
+  return { valid: false };
+}
+
+function getTotpAesKey(): Buffer {
+  return crypto.createHash('sha256').update(`sispol-totp:${getSessionSecret()}`).digest();
+}
+
+function encryptTotpSecret(plain: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getTotpAesKey(), iv);
+  const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}.${tag.toString('hex')}.${enc.toString('hex')}`;
+}
+
+function decryptTotpSecret(payload: string | null | undefined): string | null {
+  if (!payload || typeof payload !== 'string') return null;
+  const parts = payload.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const iv = Buffer.from(parts[0], 'hex');
+    const tag = Buffer.from(parts[1], 'hex');
+    const enc = Buffer.from(parts[2], 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getTotpAesKey(), iv);
+    decipher.setAuthTag(tag);
+    const dec = Buffer.concat([decipher.update(enc), decipher.final()]);
+    return dec.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+function generateBackupCodes(count = 8): { plainCodes: string[]; hashedCodes: string[] } {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const plainCodes: string[] = [];
+  const hashedCodes: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const bytes = crypto.randomBytes(8);
+    let raw = '';
+    for (let j = 0; j < 8; j++) {
+      raw += chars[bytes[j] % chars.length];
+    }
+    const formatted = `${raw.slice(0, 4)}-${raw.slice(4)}`;
+    plainCodes.push(formatted);
+    hashedCodes.push(hashToken(raw));
+  }
+  return { plainCodes, hashedCodes };
+}
+
+function consumeBackupCode(userRow: any, submittedCode: string): boolean {
+  const normalized = String(submittedCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (normalized.length !== 8) return false;
+  const hashes = parseJsonSafe<string[]>(userRow.totpBackupCodesJson, []);
+  if (!Array.isArray(hashes) || hashes.length === 0) return false;
+  const submittedHash = hashToken(normalized);
+  const idx = hashes.indexOf(submittedHash);
+  if (idx === -1) return false;
+  hashes.splice(idx, 1);
+  db.prepare('UPDATE users SET totpBackupCodesJson = ? WHERE id = ?').run(JSON.stringify(hashes), userRow.id);
+  return true;
+}
+
+function createTwoFactorChallengeToken(userId: number, username: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      userId,
+      username,
+      exp: Date.now() + CHALLENGE_TTL_MS,
+      nonce: crypto.randomBytes(12).toString('hex')
+    }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(`2fa:${payload}`).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+function verifyTwoFactorChallengeToken(token: string): { userId: number; username: string } | null {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const idx = token.lastIndexOf('.');
+  const payload = token.slice(0, idx);
+  const sig = token.slice(idx + 1);
+  if (!payload || !sig) return null;
+  const expectedSig = crypto.createHmac('sha256', getSessionSecret()).update(`2fa:${payload}`).digest('hex');
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!parsed?.userId || !parsed?.username || !parsed?.exp || Date.now() > Number(parsed.exp)) {
+      return null;
+    }
+    return { userId: Number(parsed.userId), username: String(parsed.username) };
+  } catch {
+    return null;
+  }
+}
+
+function deriveDefaultDeviceLabel(req: Request): string {
+  const ua = String(req.headers['user-agent'] || '');
+  let browser = 'Navegador Web';
+  if (/Edg\//i.test(ua)) browser = 'Microsoft Edge';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Google Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Mozilla Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
+
+  let os = 'Equipo';
+  if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/iPhone|iPad/i.test(ua)) os = 'iOS';
+  else if (/Mac OS/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return `${browser} en ${os}`;
+}
+
+function setTrustedDeviceCookie(req: Request, res: Response, signedToken: string) {
+  const secure = isHttpsRequest(req);
+  res.cookie(TRUSTED_DEVICE_COOKIE_NAME, signedToken, {
+    httpOnly: true,
+    secure,
+    sameSite: secure ? 'none' : 'lax',
+    path: '/',
+    maxAge: TRUSTED_DEVICE_TTL_MS
+  });
+}
+
+function clearTrustedDeviceCookie(req: Request, res: Response) {
+  const secure = isHttpsRequest(req);
+  res.clearCookie(TRUSTED_DEVICE_COOKIE_NAME, {
+    httpOnly: true,
+    secure,
+    sameSite: secure ? 'none' : 'lax',
+    path: '/'
+  });
+}
+
+function extractTrustedDeviceCandidate(req: Request): string | null {
+  const cookieVal = req.cookies?.[TRUSTED_DEVICE_COOKIE_NAME];
+  const headerVal = req.header('x-sispol-device');
+  const bodyVal = req.body?.trustedDeviceToken;
+  const candidate = headerVal || bodyVal || cookieVal;
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
+}
+
+function createTrustedDevice(
+  userId: number,
+  req: Request,
+  res: Response,
+  customLabel?: string
+): { signedToken: string; deviceLabel: string; expiresAt: number } {
+  // Prune expired trusted devices opportunistically
+  const now = Date.now();
+  try {
+    db.prepare('DELETE FROM trusted_devices WHERE expiresAt <= ?').run(now);
+  } catch {}
+
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tHash = hashToken(rawToken);
+  const signedToken = signSessionToken(rawToken);
+  const label = String(customLabel || '').trim().slice(0, 80) || deriveDefaultDeviceLabel(req);
+  const expiresAt = now + TRUSTED_DEVICE_TTL_MS;
+
+  db.prepare(`
+    INSERT INTO trusted_devices (tokenHash, userId, deviceLabel, userAgent, ipAddress, createdAt, lastUsedAt, expiresAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    tHash,
+    userId,
+    label,
+    String(req.headers['user-agent'] || '').slice(0, 250),
+    getClientIp(req),
+    new Date(now).toISOString(),
+    now,
+    expiresAt
+  );
+
+  setTrustedDeviceCookie(req, res, signedToken);
+  return { signedToken, deviceLabel: label, expiresAt };
+}
+
+function validateAndTouchTrustedDevice(
+  userId: number,
+  req: Request,
+  res: Response
+): { valid: boolean; expired?: boolean; deviceLabel?: string; signedToken?: string } {
+  const candidate = extractTrustedDeviceCandidate(req);
+  if (!candidate) return { valid: false };
+  const rawToken = verifySignedToken(candidate);
+  if (!rawToken) return { valid: false };
+
+  const tHash = hashToken(rawToken);
+  const row = db.prepare('SELECT * FROM trusted_devices WHERE tokenHash = ? AND userId = ?').get(tHash, userId) as any;
+  if (!row) return { valid: false };
+
+  const now = Date.now();
+  if (now > Number(row.expiresAt)) {
+    // Inactive for > 7 days: remove and require 2FA again
+    try {
+      db.prepare('DELETE FROM trusted_devices WHERE id = ?').run(row.id);
+    } catch {}
+    clearTrustedDeviceCookie(req, res);
+    return { valid: false, expired: true };
+  }
+
+  // Rolling 7-day inactivity window: refresh expiresAt on login
+  const nextExpiresAt = now + TRUSTED_DEVICE_TTL_MS;
+  try {
+    db.prepare('UPDATE trusted_devices SET lastUsedAt = ?, expiresAt = ?, ipAddress = ? WHERE id = ?')
+      .run(now, nextExpiresAt, getClientIp(req), row.id);
+  } catch {}
+  setTrustedDeviceCookie(req, res, candidate);
+  return { valid: true, deviceLabel: row.deviceLabel, signedToken: candidate };
 }
 
 function getClientIp(req: Request): string {
@@ -932,7 +1280,12 @@ function canAccessDelegacion(user: AuthUser, delegacionId: number | null | undef
 }
 
 function canManageUsers(user: AuthUser): boolean {
-  return user.rol === 'superusuario' || user.rol === 'Administrador' || user.allowedModules.includes('usuarios');
+  return (
+    user.rol === 'superusuario' ||
+    user.rol === 'Administrador' ||
+    user.allowedModules.includes('usuarios') ||
+    (!user.readOnly && (user.canChangeUserPasswords || user.canManageUser2FA))
+  );
 }
 
 function parsePositiveId(raw: string): number | null {
@@ -1043,15 +1396,26 @@ function setupApiRoutes(app: express.Express) {
     const reqPath = req.path;
     const skipPaths = [
       '/auth/login',
+      '/auth/login/2fa',
       '/auth/logout',
       '/auth/change-password',
+      '/auth/2fa/setup',
+      '/auth/2fa/enable',
+      '/auth/2fa/disable',
+      '/auth/2fa/trusted-devices',
+      '/auth/2fa/trusted-devices/current',
       '/audit-logs',
       '/audit-logs/purge-expired',
       '/maintenance/purge-period',
       '/maintenance/clear-all',
       '/maintenance/restore-period'
     ];
-    if (skipPaths.includes(reqPath) || /^\/numerario\/series\/\d+\/reset$/.test(reqPath)) {
+    if (
+      skipPaths.includes(reqPath) ||
+      /^\/auth\/2fa\/trusted-devices\/\d+$/.test(reqPath) ||
+      /^\/users\/\d+\/(reset-2fa|change-password|2fa\/setup|2fa\/enable|2fa\/disable)$/.test(reqPath) ||
+      /^\/numerario\/series\/\d+\/reset$/.test(reqPath)
+    ) {
       return next();
     }
 
@@ -1206,6 +1570,16 @@ function setupApiRoutes(app: express.Express) {
         operacion = 'PERSONALIZAR_MODULOS';
         const modCount = Array.isArray(body) ? body.length : 0;
         descripcion = `Actualización de estructura, orden o carpetas de módulos (${modCount} elementos)`;
+      } else if (reqPath.startsWith('/delegaciones')) {
+        modulo = 'Delegaciones';
+        entidad = 'delegaciones';
+        categoria = 'SEGURIDAD';
+        operacion = method === 'POST' ? 'CREAR_DELEGACION' : method === 'PUT' ? 'MODIFICAR_DELEGACION' : 'ELIMINAR_DELEGACION';
+        descripcion = method === 'POST'
+          ? `Creación de delegación "${body.nombre || ''}" (${body.codigo || ''})`
+          : method === 'PUT'
+          ? `Modificación de delegación "${body.nombre || `#${entidadId}`}"`
+          : `Eliminación de delegación ID #${entidadId || '?'}`;
       }
 
       const safeBody = typeof body === 'object' && body !== null
@@ -1325,6 +1699,172 @@ function setupApiRoutes(app: express.Express) {
     res.json(rows);
   });
 
+  app.post('/api/delegaciones', requireSuperuser, (req: AuthedRequest, res: Response) => {
+    try {
+      const { codigo, nombre, ciudad } = req.body || {};
+      const cleanCodigo = String(codigo || '').trim().toUpperCase();
+      const cleanNombre = String(nombre || '').trim();
+      const cleanCiudad = String(ciudad || '').trim();
+
+      if (!cleanCodigo || !cleanNombre || !cleanCiudad) {
+        return res.status(400).json({ error: 'Código, nombre y ciudad/localidad de la delegación son obligatorios.' });
+      }
+
+      const dup = db.prepare('SELECT id FROM delegaciones WHERE LOWER(codigo) = LOWER(?)').get(cleanCodigo) as { id: number } | undefined;
+      if (dup) {
+        return res.status(400).json({ error: `Ya existe una delegación con el código "${cleanCodigo}".` });
+      }
+
+      const createTx = db.transaction(() => {
+        const info = db.prepare('INSERT INTO delegaciones (codigo, nombre, ciudad) VALUES (?, ?, ?)').run(cleanCodigo, cleanNombre, cleanCiudad);
+        const newId = Number(info.lastInsertRowid);
+
+        // Seed default numerario series for the new delegation
+        const insertSerie = db.prepare(`
+          INSERT INTO series_numerario (nombre, prefijo, anio, limiteFolios, columnas, color, delegacionId)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        const currentYear = new Date().getFullYear() || 2026;
+        const defaultSeries = [
+          { nombre: 'Oficios Jefatura', prefijo: 'OF-JEF', anio: currentYear, limiteFolios: 1000, columnas: 20, color: 'blue' },
+          { nombre: 'Oficios Vicedirección', prefijo: 'OF-VIC', anio: currentYear, limiteFolios: 1000, columnas: 20, color: 'indigo' },
+          { nombre: 'Memorándums', prefijo: 'MEMO', anio: currentYear, limiteFolios: 1000, columnas: 20, color: 'emerald' },
+          { nombre: 'Circulares', prefijo: 'CIRC', anio: currentYear, limiteFolios: 1000, columnas: 20, color: 'amber' },
+          { nombre: 'Dictámenes Técnicos Forenses', prefijo: 'DICT-TEC', anio: currentYear, limiteFolios: 1000, columnas: 20, color: 'purple' }
+        ];
+        for (const s of defaultSeries) {
+          insertSerie.run(s.nombre, s.prefijo, s.anio, s.limiteFolios, s.columnas, s.color, newId);
+        }
+
+        // Seed customized institutional config for the new delegation
+        const customConfig = {
+          ...initialInstitutionalConfig,
+          delegacionId: newId,
+          subdivision: cleanNombre.toUpperCase(),
+          unitLocation: `${cleanCiudad} - Provincia de Formosa`,
+          headerTitle: `POLICÍA DE LA PROVINCIA DE FORMOSA - ${cleanNombre.toUpperCase()}`,
+          siglasDependencia: cleanCodigo,
+          textoPiePaginaPdf: `Documento Reservado de Uso Oficial Interno - ${cleanNombre}.`,
+          headerLines: [
+            { id: 'line-1', text: 'POLICÍA DE LA PROVINCIA DE FORMOSA', bold: true, underline: false, size: 'XL', color: 'AZUL_POLICIAL' },
+            { id: 'line-2', text: 'DIRECCIÓN GENERAL POLICÍA CIENTÍFICA', bold: true, underline: false, size: 'LG', color: 'AZUL_POLICIAL' },
+            { id: 'line-3', text: cleanNombre.toUpperCase(), bold: true, underline: true, size: 'LG', color: 'AZUL_POLICIAL' },
+            { id: 'line-4', text: `${cleanCiudad} - Provincia de Formosa`, bold: false, underline: false, size: 'SM', color: 'GRIS_SUAVE' }
+          ]
+        };
+        db.prepare(`
+          INSERT INTO institutional_configs (delegacionId, configJson)
+          VALUES (?, ?)
+          ON CONFLICT(delegacionId) DO UPDATE SET configJson = excluded.configJson
+        `).run(newId, JSON.stringify(customConfig));
+
+        // Keep superusuario allowedDelegacionIds updated
+        const superRows = db.prepare("SELECT id, allowedDelegacionIds FROM users WHERE rol = 'superusuario'").all() as { id: number; allowedDelegacionIds: string }[];
+        const updateUserDels = db.prepare('UPDATE users SET allowedDelegacionIds = ? WHERE id = ?');
+        for (const su of superRows) {
+          const parsed = parseJsonSafe<number[]>(su.allowedDelegacionIds, [1]);
+          if (!parsed.includes(newId)) {
+            parsed.push(newId);
+            updateUserDels.run(JSON.stringify(parsed), su.id);
+          }
+        }
+
+        return newId;
+      });
+
+      const createdId = createTx();
+      res.json({ id: createdId, codigo: cleanCodigo, nombre: cleanNombre, ciudad: cleanCiudad, success: true });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Error al crear la delegación.' });
+    }
+  });
+
+  app.put('/api/delegaciones/:id', requireSuperuser, (req: AuthedRequest, res: Response) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'ID de delegación inválido.' });
+
+      const existing = db.prepare('SELECT * FROM delegaciones WHERE id = ?').get(id) as SisPolDelegacion | undefined;
+      if (!existing) return res.status(404).json({ error: 'Delegación no encontrada.' });
+
+      const { codigo, nombre, ciudad } = req.body || {};
+      const cleanCodigo = String(codigo || '').trim().toUpperCase();
+      const cleanNombre = String(nombre || '').trim();
+      const cleanCiudad = String(ciudad || '').trim();
+
+      if (!cleanCodigo || !cleanNombre || !cleanCiudad) {
+        return res.status(400).json({ error: 'Código, nombre y ciudad/localidad son obligatorios.' });
+      }
+
+      const dup = db.prepare('SELECT id FROM delegaciones WHERE LOWER(codigo) = LOWER(?) AND id != ?').get(cleanCodigo, id) as { id: number } | undefined;
+      if (dup) {
+        return res.status(400).json({ error: `Ya existe otra delegación con el código "${cleanCodigo}".` });
+      }
+
+      db.prepare('UPDATE delegaciones SET codigo = ?, nombre = ?, ciudad = ? WHERE id = ?').run(cleanCodigo, cleanNombre, cleanCiudad, id);
+      res.json({ id, codigo: cleanCodigo, nombre: cleanNombre, ciudad: cleanCiudad, success: true });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Error al actualizar la delegación.' });
+    }
+  });
+
+  app.delete('/api/delegaciones/:id', requireSuperuser, (req: AuthedRequest, res: Response) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'ID de delegación inválido.' });
+      if (id === 1) {
+        return res.status(400).json({ error: 'No es posible eliminar la delegación principal del sistema.' });
+      }
+
+      const existing = db.prepare('SELECT * FROM delegaciones WHERE id = ?').get(id) as SisPolDelegacion | undefined;
+      if (!existing) return res.status(404).json({ error: 'Delegación no encontrada.' });
+
+      const userCount = (db.prepare('SELECT count(*) as c FROM users WHERE delegacionId = ?').get(id) as { c: number }).c;
+      if (userCount > 0) {
+        return res.status(400).json({ error: `No se puede eliminar: existen ${userCount} usuario(s) asignados a esta delegación.` });
+      }
+
+      const dataTables = [
+        { table: 'expedientes', label: 'expediente(s)' },
+        { table: 'personal', label: 'legajo(s) de personal' },
+        { table: 'moviles', label: 'móvil(es)' },
+        { table: 'reparaciones', label: 'reparación(es)' },
+        { table: 'recargos', label: 'recargo(s)' },
+        { table: 'charlas', label: 'charla(s)' },
+        { table: 'licencias', label: 'licencia(s)' },
+        { table: 'folios_numerario', label: 'folio(s) de numerario' },
+        { table: 'personas', label: 'persona(s)' }
+      ];
+      for (const dt of dataTables) {
+        const cnt = (db.prepare(`SELECT count(*) as c FROM ${dt.table} WHERE delegacionId = ?`).get(id) as { c: number }).c;
+        if (cnt > 0) {
+          return res.status(400).json({ error: `No se puede eliminar: existen ${cnt} ${dt.label} vinculados a esta delegación.` });
+        }
+      }
+
+      const delTx = db.transaction(() => {
+        db.prepare('DELETE FROM series_numerario WHERE delegacionId = ?').run(id);
+        db.prepare('DELETE FROM institutional_configs WHERE delegacionId = ?').run(id);
+
+        const allUsers = db.prepare('SELECT id, allowedDelegacionIds FROM users').all() as { id: number; allowedDelegacionIds: string }[];
+        const upd = db.prepare('UPDATE users SET allowedDelegacionIds = ? WHERE id = ?');
+        for (const u of allUsers) {
+          const parsed = parseJsonSafe<number[]>(u.allowedDelegacionIds, []);
+          if (parsed.includes(id)) {
+            upd.run(JSON.stringify(parsed.filter((d) => d !== id)), u.id);
+          }
+        }
+
+        db.prepare('DELETE FROM delegaciones WHERE id = ?').run(id);
+      });
+      delTx();
+
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Error al eliminar la delegación.' });
+    }
+  });
+
   // Institutional Config
   app.get('/api/institutional-config/:delegacionId', requireAuth, (req: AuthedRequest, res: Response) => {
     const delId = parsePositiveId(req.params.delegacionId);
@@ -1366,11 +1906,11 @@ function setupApiRoutes(app: express.Express) {
   // Auth: Login, Session Check, Logout & Password Change
   app.post('/api/auth/login', loginLimiter, (req: Request, res: Response) => {
     const { username, password } = req.body || {};
-    if (!username || !password) {
-      return res.status(400).json({ error: 'Usuario y contraseña requeridos.' });
+    if (!username || !String(username).trim()) {
+      return res.status(400).json({ error: 'Ingrese su nombre de usuario.' });
     }
     const cleanUser = String(username).trim();
-    const cleanPass = String(password).trim();
+    const cleanPass = password !== undefined && password !== null ? String(password).trim() : '';
     const actorIp = getClientIp(req);
     const attemptKey = `user:${cleanUser.toLowerCase()}`;
     const now = Date.now();
@@ -1399,9 +1939,12 @@ function setupApiRoutes(app: express.Express) {
     }
 
     const userRow = db.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)').get(cleanUser) as any;
-    const isPasswordValid = userRow ? verifyPassword(cleanPass, String(userRow.password || '')) : false;
+    const requiresPassword = Boolean(userRow && (userRow.rol === 'superusuario' || userRow.password));
+    const isCredentialValid = userRow
+      ? (requiresPassword ? verifyPassword(cleanPass, String(userRow.password || '')) : true)
+      : false;
 
-    if (!userRow || !isPasswordValid) {
+    if (!userRow || !isCredentialValid) {
       const prevCount = attemptRow && now - attemptRow.updatedAt < LOGIN_LOCK_MS ? attemptRow.count : 0;
       const newCount = prevCount + 1;
       const lockedUntil = newCount >= MAX_LOGIN_FAILURES ? now + LOGIN_LOCK_MS : null;
@@ -1439,14 +1982,55 @@ function setupApiRoutes(app: express.Express) {
       db.prepare('DELETE FROM login_attempts WHERE key = ?').run(attemptKey);
     } catch {}
 
-    // Upgrade legacy plaintext hash if somehow present
-    if (userRow.password && !String(userRow.password).startsWith('scrypt$')) {
+    // Upgrade legacy plaintext hash if somehow present on superusuario
+    if (userRow.rol === 'superusuario' && userRow.password && !String(userRow.password).startsWith('scrypt$')) {
       try {
         db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(cleanPass), userRow.id);
       } catch {}
     }
 
     const authUser = sanitizeUserRow(userRow);
+
+    // Check 2FA (Google Authenticator) & Trusted Devices (7-day inactivity expiry)
+    if (userRow.totpEnabled && userRow.totpSecretEnc) {
+      const trustedResult = validateAndTouchTrustedDevice(authUser.id, req, res);
+      if (!trustedResult.valid) {
+        const challengeToken = createTwoFactorChallengeToken(authUser.id, authUser.username);
+        return res.json({
+          requires2FA: true,
+          challengeToken,
+          username: authUser.username,
+          nombreApellido: authUser.nombreApellido,
+          trustedDeviceExpired: Boolean(trustedResult.expired)
+        });
+      }
+
+      const signedSessionToken = createSessionForUser(authUser, req);
+      setSessionCookie(req, res, signedSessionToken);
+
+      recordAuditLog({
+        categoria: 'ACCESO',
+        operacion: 'LOGIN_EXITOSO',
+        modulo: 'Autenticación',
+        entidad: 'users',
+        entidadId: String(authUser.id),
+        descripcion: `Inicio de sesión exitoso (Dispositivo de confianza: ${trustedResult.deviceLabel}): ${authUser.nombreApellido} (${authUser.username}) — Rol: ${authUser.rol}`,
+        detalles: { delegacionId: authUser.delegacionId, rol: authUser.rol, readOnly: authUser.readOnly, viaTrustedDevice: true, deviceLabel: trustedResult.deviceLabel },
+        usuario: authUser.username,
+        usuarioNombre: authUser.nombreApellido,
+        usuarioRol: authUser.rol,
+        delegacionId: authUser.delegacionId || 1,
+        ipAddress: actorIp
+      });
+
+      return res.json({
+        ...authUser,
+        sessionToken: signedSessionToken,
+        trustedDeviceUsed: true,
+        trustedDeviceToken: trustedResult.signedToken
+      });
+    }
+
     const signedSessionToken = createSessionForUser(authUser, req);
     setSessionCookie(req, res, signedSessionToken);
 
@@ -1469,6 +2053,411 @@ function setupApiRoutes(app: express.Express) {
       ...authUser,
       sessionToken: signedSessionToken
     });
+  });
+
+  // Auth Step 2: Verify Google Authenticator TOTP (or Backup Code) + Optional Trusted Device (7 days)
+  app.post('/api/auth/login/2fa', loginLimiter, (req: Request, res: Response) => {
+    const { challengeToken, code, trustDevice, deviceLabel } = req.body || {};
+    if (!challengeToken || !code) {
+      return res.status(400).json({ error: 'Token de desafío y código 2FA requeridos.' });
+    }
+
+    const challenge = verifyTwoFactorChallengeToken(String(challengeToken));
+    if (!challenge) {
+      return res.status(401).json({ error: 'El desafío de verificación expiró. Vuelva a ingresar usuario y contraseña.' });
+    }
+
+    const actorIp = getClientIp(req);
+    const attemptKey = `user:${challenge.username.toLowerCase()}`;
+    const now = Date.now();
+
+    const attemptRow = db.prepare('SELECT * FROM login_attempts WHERE key = ?').get(attemptKey) as
+      | { key: string; count: number; lockedUntil: number | null; updatedAt: number }
+      | undefined;
+
+    if (attemptRow?.lockedUntil && attemptRow.lockedUntil > now) {
+      const minsLeft = Math.max(1, Math.ceil((attemptRow.lockedUntil - now) / 60000));
+      return res.status(429).json({
+        error: `Cuenta temporalmente bloqueada por múltiples intentos fallidos. Reintente en ${minsLeft} minuto(s).`
+      });
+    }
+
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(challenge.userId) as any;
+    if (!userRow || !userRow.totpEnabled || !userRow.totpSecretEnc) {
+      return res.status(401).json({ error: 'Configuración 2FA inválida o usuario inexistente.' });
+    }
+
+    const secretBase32 = decryptTotpSecret(userRow.totpSecretEnc);
+    if (!secretBase32) {
+      return res.status(500).json({ error: 'No se pudo descifrar el secreto TOTP del usuario.' });
+    }
+
+    const totpCheck = verifyTotpCode(secretBase32, String(code), userRow.totpLastStep);
+    let usedBackupCode = false;
+    if (!totpCheck.valid) {
+      usedBackupCode = consumeBackupCode(userRow, String(code));
+    }
+
+    if (!totpCheck.valid && !usedBackupCode) {
+      const prevCount = attemptRow && now - attemptRow.updatedAt < LOGIN_LOCK_MS ? attemptRow.count : 0;
+      const newCount = prevCount + 1;
+      const lockedUntil = newCount >= MAX_LOGIN_FAILURES ? now + LOGIN_LOCK_MS : null;
+
+      db.prepare(`
+        INSERT INTO login_attempts (key, count, lockedUntil, updatedAt)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET count = excluded.count, lockedUntil = excluded.lockedUntil, updatedAt = excluded.updatedAt
+      `).run(attemptKey, newCount, lockedUntil, now);
+
+      recordAuditLog({
+        categoria: 'SEGURIDAD',
+        operacion: lockedUntil ? 'LOGIN_BLOQUEADO' : 'LOGIN_2FA_FALLIDO',
+        modulo: 'Autenticación',
+        entidad: 'users',
+        entidadId: String(userRow.id),
+        descripcion: lockedUntil
+          ? `Bloqueo temporal aplicado a "${userRow.username}" tras ${newCount} intentos 2FA fallidos`
+          : `Código Google Authenticator incorrecto para "${userRow.username}" (${newCount}/${MAX_LOGIN_FAILURES})`,
+        detalles: { intentos: newCount },
+        usuario: userRow.username,
+        usuarioNombre: userRow.nombreApellido,
+        usuarioRol: userRow.rol,
+        delegacionId: userRow.delegacionId || 1,
+        ipAddress: actorIp
+      });
+
+      if (lockedUntil) {
+        return res.status(429).json({
+          error: 'Demasiados códigos incorrectos. Acceso bloqueado temporalmente durante 15 minutos.'
+        });
+      }
+      return res.status(401).json({ error: 'Código de verificación incorrecto o ya utilizado.' });
+    }
+
+    try {
+      db.prepare('DELETE FROM login_attempts WHERE key = ?').run(attemptKey);
+    } catch {}
+
+    if (totpCheck.valid && typeof totpCheck.step === 'number') {
+      try {
+        db.prepare('UPDATE users SET totpLastStep = ? WHERE id = ?').run(totpCheck.step, userRow.id);
+      } catch {}
+    }
+
+    const authUser = sanitizeUserRow(userRow);
+    const signedSessionToken = createSessionForUser(authUser, req);
+    setSessionCookie(req, res, signedSessionToken);
+
+    let trustedDeviceToken: string | undefined;
+    let trustedDeviceLabel: string | undefined;
+    if (trustDevice === true) {
+      const td = createTrustedDevice(authUser.id, req, res, deviceLabel);
+      trustedDeviceToken = td.signedToken;
+      trustedDeviceLabel = td.deviceLabel;
+      recordAuditLog({
+        categoria: 'SEGURIDAD',
+        operacion: 'DISPOSITIVO_CONFIANZA_AGREGADO',
+        modulo: 'Autenticación',
+        entidad: 'trusted_devices',
+        entidadId: String(authUser.id),
+        descripcion: `Dispositivo de confianza registrado (${td.deviceLabel}) para ${authUser.username} (vigencia 7 días de inactividad)`,
+        detalles: { deviceLabel: td.deviceLabel },
+        usuario: authUser.username,
+        usuarioNombre: authUser.nombreApellido,
+        usuarioRol: authUser.rol,
+        delegacionId: authUser.delegacionId || 1,
+        ipAddress: actorIp
+      });
+    }
+
+    recordAuditLog({
+      categoria: 'ACCESO',
+      operacion: 'LOGIN_EXITOSO',
+      modulo: 'Autenticación',
+      entidad: 'users',
+      entidadId: String(authUser.id),
+      descripcion: `Inicio de sesión exitoso con Google Authenticator${usedBackupCode ? ' (código de respaldo)' : ''}: ${authUser.nombreApellido} (${authUser.username}) — Rol: ${authUser.rol}`,
+      detalles: { delegacionId: authUser.delegacionId, rol: authUser.rol, via2FA: true, usedBackupCode, trustedDeviceAdded: Boolean(trustedDeviceToken), deviceLabel: trustedDeviceLabel },
+      usuario: authUser.username,
+      usuarioNombre: authUser.nombreApellido,
+      usuarioRol: authUser.rol,
+      delegacionId: authUser.delegacionId || 1,
+      ipAddress: actorIp
+    });
+
+    res.json({
+      ...authUser,
+      sessionToken: signedSessionToken,
+      trustedDeviceToken,
+      usedBackupCode
+    });
+  });
+
+  // 2FA Status & Trusted Devices Management
+  app.get('/api/auth/2fa/status', requireAuth, (req: AuthedRequest, res: Response) => {
+    const actor = req.authUser!;
+    const now = Date.now();
+    try {
+      db.prepare('DELETE FROM trusted_devices WHERE expiresAt <= ?').run(now);
+    } catch {}
+
+    const userRow = db.prepare('SELECT totpEnabled, totpBackupCodesJson FROM users WHERE id = ?').get(actor.id) as any;
+    const backupHashes = parseJsonSafe<string[]>(userRow?.totpBackupCodesJson, []);
+    const candidate = extractTrustedDeviceCandidate(req);
+    const currentRaw = candidate ? verifySignedToken(candidate) : null;
+    const currentHash = currentRaw ? hashToken(currentRaw) : null;
+
+    const devices = (db.prepare('SELECT id, tokenHash, deviceLabel, userAgent, ipAddress, createdAt, lastUsedAt, expiresAt FROM trusted_devices WHERE userId = ? ORDER BY lastUsedAt DESC').all(actor.id) as any[])
+      .map((d) => ({
+        id: d.id,
+        deviceLabel: d.deviceLabel,
+        ipAddress: d.ipAddress,
+        createdAt: d.createdAt,
+        lastUsedAt: d.lastUsedAt,
+        expiresAt: d.expiresAt,
+        isCurrent: Boolean(currentHash && d.tokenHash === currentHash)
+      }));
+
+    res.json({
+      totpEnabled: Boolean(userRow?.totpEnabled),
+      backupCodesRemaining: Array.isArray(backupHashes) ? backupHashes.length : 0,
+      trustedDevices: devices
+    });
+  });
+
+  app.post('/api/auth/2fa/setup', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const actor = req.authUser!;
+      const manualSecret = generateBase32Secret(20);
+      const pendingEnc = encryptTotpSecret(manualSecret);
+      db.prepare('UPDATE users SET totpPendingSecretEnc = ? WHERE id = ?').run(pendingEnc, actor.id);
+
+      const issuer = 'S.I.S.D.I.C.';
+      const accountLabel = `${issuer}:${actor.username}`;
+      const otpauthUri = `otpauth://totp/${encodeURIComponent(accountLabel)}?secret=${manualSecret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+      const qrDataUrl = await QRCode.toDataURL(otpauthUri, { width: 240, margin: 1 });
+
+      res.json({ qrDataUrl, manualSecret, otpauthUri });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Error al generar configuración 2FA.' });
+    }
+  });
+
+  app.post('/api/auth/2fa/enable', passwordLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
+    const actor = req.authUser!;
+    const { password, code, trustCurrentDevice, deviceLabel } = req.body || {};
+    if (!code) {
+      return res.status(400).json({ error: 'Debe ingresar el código de 6 dígitos de Google Authenticator.' });
+    }
+
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(actor.id) as any;
+    if (!userRow) {
+      return res.status(403).json({ error: 'Usuario inválido.' });
+    }
+    if (userRow.rol === 'superusuario' || userRow.password) {
+      if (!password || !verifyPassword(String(password), String(userRow.password || ''))) {
+        return res.status(403).json({ error: 'La contraseña actual es incorrecta.' });
+      }
+    }
+
+    const pendingSecret = decryptTotpSecret(userRow.totpPendingSecretEnc);
+    if (!pendingSecret) {
+      return res.status(400).json({ error: 'No hay una vinculación 2FA pendiente. Genere un nuevo código QR.' });
+    }
+
+    const check = verifyTotpCode(pendingSecret, String(code));
+    if (!check.valid) {
+      return res.status(400).json({ error: 'El código de Google Authenticator no coincide. Verifique la hora de su dispositivo.' });
+    }
+
+    const { plainCodes, hashedCodes } = generateBackupCodes(8);
+    const activeEnc = encryptTotpSecret(pendingSecret);
+
+    db.prepare(`
+      UPDATE users
+      SET totpEnabled = 1,
+          totpSecretEnc = ?,
+          totpPendingSecretEnc = NULL,
+          totpBackupCodesJson = ?,
+          totpLastStep = ?
+      WHERE id = ?
+    `).run(activeEnc, JSON.stringify(hashedCodes), check.step ?? null, actor.id);
+
+    let trustedDeviceToken: string | undefined;
+    if (trustCurrentDevice === true) {
+      const td = createTrustedDevice(actor.id, req, res, deviceLabel);
+      trustedDeviceToken = td.signedToken;
+    }
+
+    recordAuditLog({
+      categoria: 'SEGURIDAD',
+      operacion: '2FA_ACTIVADO',
+      modulo: 'Autenticación',
+      entidad: 'users',
+      entidadId: String(actor.id),
+      descripcion: `Verificación en dos pasos (Google Authenticator) activada para ${actor.username}`,
+      detalles: { trustCurrentDevice: Boolean(trustCurrentDevice) },
+      usuario: actor.username,
+      usuarioNombre: actor.nombreApellido,
+      usuarioRol: actor.rol,
+      delegacionId: actor.delegacionId || 1,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({
+      success: true,
+      backupCodes: plainCodes,
+      trustedDeviceToken
+    });
+  });
+
+  app.post('/api/auth/2fa/disable', passwordLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
+    const actor = req.authUser!;
+    const { password, code } = req.body || {};
+    if (!code) {
+      return res.status(400).json({ error: 'Debe ingresar un código 2FA o de respaldo válido.' });
+    }
+
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(actor.id) as any;
+    if (!userRow) {
+      return res.status(403).json({ error: 'Usuario inválido.' });
+    }
+    if (userRow.rol === 'superusuario' || userRow.password) {
+      if (!password || !verifyPassword(String(password), String(userRow.password || ''))) {
+        return res.status(403).json({ error: 'La contraseña actual es incorrecta.' });
+      }
+    }
+    if (!userRow.totpEnabled || !userRow.totpSecretEnc) {
+      return res.status(400).json({ error: 'La verificación en dos pasos no se encuentra activa.' });
+    }
+
+    const secret = decryptTotpSecret(userRow.totpSecretEnc);
+    const check = secret ? verifyTotpCode(secret, String(code), userRow.totpLastStep) : { valid: false };
+    const backupOk = !check.valid ? consumeBackupCode(userRow, String(code)) : false;
+    if (!check.valid && !backupOk) {
+      return res.status(400).json({ error: 'Código de Google Authenticator o respaldo incorrecto.' });
+    }
+
+    db.prepare(`
+      UPDATE users
+      SET totpEnabled = 0,
+          totpSecretEnc = NULL,
+          totpPendingSecretEnc = NULL,
+          totpBackupCodesJson = NULL,
+          totpLastStep = NULL
+      WHERE id = ?
+    `).run(actor.id);
+    db.prepare('DELETE FROM trusted_devices WHERE userId = ?').run(actor.id);
+    clearTrustedDeviceCookie(req, res);
+
+    recordAuditLog({
+      categoria: 'SEGURIDAD',
+      operacion: '2FA_DESACTIVADO',
+      modulo: 'Autenticación',
+      entidad: 'users',
+      entidadId: String(actor.id),
+      descripcion: `Verificación en dos pasos desactivada por el usuario ${actor.username}`,
+      usuario: actor.username,
+      usuarioNombre: actor.nombreApellido,
+      usuarioRol: actor.rol,
+      delegacionId: actor.delegacionId || 1,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ success: true });
+  });
+
+  app.post('/api/auth/2fa/trusted-devices/current', requireAuth, (req: AuthedRequest, res: Response) => {
+    const actor = req.authUser!;
+    const { code, deviceLabel } = req.body || {};
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(actor.id) as any;
+    if (!userRow?.totpEnabled || !userRow?.totpSecretEnc) {
+      return res.status(400).json({ error: 'Debe activar Google Authenticator antes de registrar dispositivos de confianza.' });
+    }
+
+    const secret = decryptTotpSecret(userRow.totpSecretEnc);
+    const check = secret ? verifyTotpCode(secret, String(code || ''), userRow.totpLastStep) : { valid: false };
+    if (!check.valid) {
+      return res.status(400).json({ error: 'Ingrese un código actual válido de Google Authenticator para confirmar este dispositivo.' });
+    }
+    if (typeof check.step === 'number') {
+      try {
+        db.prepare('UPDATE users SET totpLastStep = ? WHERE id = ?').run(check.step, userRow.id);
+      } catch {}
+    }
+
+    const td = createTrustedDevice(actor.id, req, res, deviceLabel);
+    recordAuditLog({
+      categoria: 'SEGURIDAD',
+      operacion: 'DISPOSITIVO_CONFIANZA_AGREGADO',
+      modulo: 'Autenticación',
+      entidad: 'trusted_devices',
+      entidadId: String(actor.id),
+      descripcion: `Dispositivo de confianza agregado manualmente (${td.deviceLabel}) por ${actor.username}`,
+      detalles: { deviceLabel: td.deviceLabel },
+      usuario: actor.username,
+      usuarioNombre: actor.nombreApellido,
+      usuarioRol: actor.rol,
+      delegacionId: actor.delegacionId || 1,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ success: true, trustedDeviceToken: td.signedToken, deviceLabel: td.deviceLabel, expiresAt: td.expiresAt });
+  });
+
+  app.delete('/api/auth/2fa/trusted-devices/:id', requireAuth, (req: AuthedRequest, res: Response) => {
+    const actor = req.authUser!;
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID de dispositivo inválido.' });
+
+    const existing = db.prepare('SELECT * FROM trusted_devices WHERE id = ? AND userId = ?').get(id, actor.id) as any;
+    if (!existing) return res.status(404).json({ error: 'Dispositivo no encontrado.' });
+
+    const candidate = extractTrustedDeviceCandidate(req);
+    const currentRaw = candidate ? verifySignedToken(candidate) : null;
+    if (currentRaw && hashToken(currentRaw) === existing.tokenHash) {
+      clearTrustedDeviceCookie(req, res);
+    }
+
+    db.prepare('DELETE FROM trusted_devices WHERE id = ? AND userId = ?').run(id, actor.id);
+
+    recordAuditLog({
+      categoria: 'SEGURIDAD',
+      operacion: 'DISPOSITIVO_CONFIANZA_REVOCADO',
+      modulo: 'Autenticación',
+      entidad: 'trusted_devices',
+      entidadId: String(id),
+      descripcion: `Dispositivo de confianza revocado (${existing.deviceLabel}) por ${actor.username}`,
+      usuario: actor.username,
+      usuarioNombre: actor.nombreApellido,
+      usuarioRol: actor.rol,
+      delegacionId: actor.delegacionId || 1,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ success: true });
+  });
+
+  app.delete('/api/auth/2fa/trusted-devices', requireAuth, (req: AuthedRequest, res: Response) => {
+    const actor = req.authUser!;
+    const info = db.prepare('DELETE FROM trusted_devices WHERE userId = ?').run(actor.id);
+    clearTrustedDeviceCookie(req, res);
+
+    recordAuditLog({
+      categoria: 'SEGURIDAD',
+      operacion: 'DISPOSITIVOS_CONFIANZA_REVOCADOS',
+      modulo: 'Autenticación',
+      entidad: 'trusted_devices',
+      entidadId: String(actor.id),
+      descripcion: `Revocación masiva de dispositivos de confianza (${info.changes || 0}) por ${actor.username}`,
+      usuario: actor.username,
+      usuarioNombre: actor.nombreApellido,
+      usuarioRol: actor.rol,
+      delegacionId: actor.delegacionId || 1,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ success: true, count: info.changes || 0 });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res: Response) => {
@@ -1506,8 +2495,8 @@ function setupApiRoutes(app: express.Express) {
     const { userId, oldPassword, newPassword } = req.body || {};
     const targetUserId = userId ? Number(userId) : actor.id;
 
-    if (actor.rol !== 'superusuario' && targetUserId !== actor.id) {
-      return res.status(403).json({ error: 'Solo puede modificar su propia contraseña.' });
+    if (actor.rol !== 'superusuario') {
+      return res.status(403).json({ error: 'Solo las cuentas de Superusuario utilizan contraseña en el sistema.' });
     }
 
     const strengthError = validatePasswordStrength(String(newPassword || ''));
@@ -1516,7 +2505,10 @@ function setupApiRoutes(app: express.Express) {
     }
 
     const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId) as any;
-    if (!userRow || !verifyPassword(String(oldPassword || ''), String(userRow.password || ''))) {
+    if (!userRow || userRow.rol !== 'superusuario') {
+      return res.status(400).json({ error: 'Solo las cuentas de Superusuario tienen contraseña asignada.' });
+    }
+    if (!verifyPassword(String(oldPassword || ''), String(userRow.password || ''))) {
       return res.status(400).json({ error: 'La contraseña actual no es correcta.' });
     }
 
@@ -1549,7 +2541,7 @@ function setupApiRoutes(app: express.Express) {
     }
     const rows = db.prepare('SELECT * FROM users ORDER BY id ASC').all() as any[];
     const parsed = rows
-      .filter((u) => actor.rol === 'superusuario' || u.rol !== 'superusuario')
+      .filter((u) => actor.rol === 'superusuario' || (u.rol !== 'superusuario' && canAccessDelegacion(actor, u.delegacionId)))
       .map((u) => sanitizeUserRow(u));
     res.json(parsed);
   });
@@ -1566,19 +2558,24 @@ function setupApiRoutes(app: express.Express) {
     const cleanEmail = String(u.email || '').trim();
     const cleanName = String(u.nombreApellido || '').trim();
     const targetRol = String(u.rol || 'Operador').trim();
+    const isSuper = targetRol === 'superusuario';
 
-    if (!cleanUsername || !cleanEmail || !cleanName || !cleanPassword) {
-      return res.status(400).json({ error: 'Nombre, correo, usuario y contraseña son obligatorios.' });
+    if (!cleanUsername || !cleanEmail || !cleanName) {
+      return res.status(400).json({ error: 'Nombre, correo y usuario son obligatorios.' });
     }
-    const pwErr = validatePasswordStrength(cleanPassword);
-    if (pwErr) {
-      return res.status(400).json({ error: pwErr });
-    }
-    if (targetRol === 'superusuario' && actor.rol !== 'superusuario') {
+    if (isSuper && actor.rol !== 'superusuario') {
       return res.status(403).json({ error: 'Solo el Superusuario puede crear cuentas de Superusuario.' });
     }
+    if (isSuper) {
+      if (!cleanPassword) {
+        return res.status(400).json({ error: 'Debe asignar una contraseña para cuentas de Superusuario.' });
+      }
+      const pwErr = validatePasswordStrength(cleanPassword);
+      if (pwErr) {
+        return res.status(400).json({ error: pwErr });
+      }
+    }
 
-    const isSuper = targetRol === 'superusuario';
     const isReadOnly = isSuper ? false : Boolean(u.readOnly);
     const targetDelId = Number(u.delegacionId) || actor.delegacionId || 1;
     if (!canAccessDelegacion(actor, targetDelId)) {
@@ -1591,15 +2588,20 @@ function setupApiRoutes(app: express.Express) {
     const safeDelIds = actor.rol === 'superusuario' ? rawDelIds : rawDelIds.filter((d: number) => canAccessDelegacion(actor, d));
     if (!safeDelIds.includes(targetDelId)) safeDelIds.push(targetDelId);
 
+    const canGrantChangePw = actor.rol === 'superusuario' || actor.canChangeUserPasswords;
+    const canGrantManage2FA = actor.rol === 'superusuario' || actor.canManageUser2FA;
+    const grantedChangePw = isSuper ? 1 : (isReadOnly ? 0 : (canGrantChangePw && u.canChangeUserPasswords ? 1 : 0));
+    const grantedManage2FA = isSuper ? 1 : (isReadOnly ? 0 : (canGrantManage2FA && u.canManageUser2FA ? 1 : 0));
+
     try {
       const stmt = db.prepare(`
-        INSERT INTO users (username, email, password, nombreApellido, rol, delegacionId, canCreate, canEdit, canDelete, readOnly, canExport, canResetCounters, allowedModules, allowedDelegacionIds, canAdminModules)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (username, email, password, nombreApellido, rol, delegacionId, canCreate, canEdit, canDelete, readOnly, canExport, canResetCounters, canChangeUserPasswords, canManageUser2FA, allowedModules, allowedDelegacionIds, canAdminModules)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const info = stmt.run(
         cleanUsername,
         cleanEmail,
-        hashPassword(cleanPassword),
+        isSuper ? hashPassword(cleanPassword) : '',
         cleanName,
         targetRol,
         targetDelId,
@@ -1609,6 +2611,8 @@ function setupApiRoutes(app: express.Express) {
         isReadOnly ? 1 : 0,
         isSuper ? 1 : (u.canExport !== false ? 1 : 0),
         isSuper ? 1 : (isReadOnly ? 0 : (u.canResetCounters ? 1 : 0)),
+        grantedChangePw,
+        grantedManage2FA,
         JSON.stringify(safeMods),
         JSON.stringify(safeDelIds),
         isSuper ? 1 : (isReadOnly ? 0 : (actor.rol === 'superusuario' && u.canAdminModules ? 1 : 0))
@@ -1632,7 +2636,8 @@ function setupApiRoutes(app: express.Express) {
 
     const u = req.body || {};
     const targetRol = String(u.rol || existing.rol).trim();
-    if ((existing.rol === 'superusuario' || targetRol === 'superusuario') && actor.rol !== 'superusuario') {
+    const isSuper = targetRol === 'superusuario';
+    if ((existing.rol === 'superusuario' || isSuper) && actor.rol !== 'superusuario') {
       return res.status(403).json({ error: 'Solo el Superusuario puede administrar cuentas de Superusuario.' });
     }
     if (!canAccessDelegacion(actor, existing.delegacionId)) {
@@ -1640,14 +2645,19 @@ function setupApiRoutes(app: express.Express) {
     }
 
     const newPlainPass = u.password ? String(u.password).trim() : '';
-    let finalPasswordHash = existing.password;
-    if (newPlainPass) {
-      const pwErr = validatePasswordStrength(newPlainPass);
-      if (pwErr) return res.status(400).json({ error: pwErr });
-      finalPasswordHash = hashPassword(newPlainPass);
+    let finalPasswordHash = isSuper ? existing.password : '';
+    if (isSuper) {
+      if (newPlainPass) {
+        if (id !== actor.id && actor.rol !== 'superusuario' && !actor.canChangeUserPasswords) {
+          return res.status(403).json({ error: 'No posee permiso para modificar la contraseña de otros usuarios.' });
+        }
+        const pwErr = validatePasswordStrength(newPlainPass);
+        if (pwErr) return res.status(400).json({ error: pwErr });
+        finalPasswordHash = hashPassword(newPlainPass);
+      } else if (!finalPasswordHash) {
+        return res.status(400).json({ error: 'Debe asignar una contraseña para cuentas de Superusuario.' });
+      }
     }
-
-    const isSuper = targetRol === 'superusuario';
     const isReadOnly = isSuper ? false : Boolean(u.readOnly);
     const targetDelId = Number(u.delegacionId) || existing.delegacionId || 1;
     if (!canAccessDelegacion(actor, targetDelId)) {
@@ -1659,6 +2669,11 @@ function setupApiRoutes(app: express.Express) {
     const rawDelIds = Array.isArray(u.allowedDelegacionIds) ? u.allowedDelegacionIds.map(Number) : [targetDelId];
     const safeDelIds = actor.rol === 'superusuario' ? rawDelIds : rawDelIds.filter((d: number) => canAccessDelegacion(actor, d));
     if (!safeDelIds.includes(targetDelId)) safeDelIds.push(targetDelId);
+
+    const canGrantChangePw = actor.rol === 'superusuario' || actor.canChangeUserPasswords;
+    const canGrantManage2FA = actor.rol === 'superusuario' || actor.canManageUser2FA;
+    const nextChangePw = isSuper ? 1 : (isReadOnly ? 0 : (canGrantChangePw ? (u.canChangeUserPasswords ? 1 : 0) : (existing.canChangeUserPasswords ? 1 : 0)));
+    const nextManage2FA = isSuper ? 1 : (isReadOnly ? 0 : (canGrantManage2FA ? (u.canManageUser2FA ? 1 : 0) : (existing.canManageUser2FA ? 1 : 0)));
 
     try {
       const stmt = db.prepare(`
@@ -1675,6 +2690,8 @@ function setupApiRoutes(app: express.Express) {
           readOnly = ?,
           canExport = ?,
           canResetCounters = ?,
+          canChangeUserPasswords = ?,
+          canManageUser2FA = ?,
           allowedModules = ?,
           allowedDelegacionIds = ?,
           canAdminModules = ?
@@ -1693,6 +2710,8 @@ function setupApiRoutes(app: express.Express) {
         isReadOnly ? 1 : 0,
         isSuper ? 1 : (u.canExport !== false ? 1 : 0),
         isSuper ? 1 : (isReadOnly ? 0 : (u.canResetCounters ? 1 : 0)),
+        nextChangePw,
+        nextManage2FA,
         JSON.stringify(safeMods),
         JSON.stringify(safeDelIds),
         isSuper ? 1 : (isReadOnly ? 0 : (actor.rol === 'superusuario' ? (u.canAdminModules ? 1 : 0) : (existing.canAdminModules ? 1 : 0))),
@@ -1729,8 +2748,240 @@ function setupApiRoutes(app: express.Express) {
       return res.status(403).json({ error: 'Sin autorización para eliminar usuarios de otra delegación.' });
     }
     revokeUserSessions(id);
+    db.prepare('DELETE FROM trusted_devices WHERE userId = ?').run(id);
     db.prepare('DELETE FROM users WHERE id = ?').run(id);
     res.json({ success: true });
+  });
+
+  // Delegated: Change another user's password (Superuser or canChangeUserPasswords)
+  app.post('/api/users/:id/change-password', passwordLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
+    const actor = req.authUser!;
+    if (actor.rol !== 'superusuario' && (actor.readOnly || !actor.canChangeUserPasswords)) {
+      return res.status(403).json({ error: 'No posee permisos para cambiar contraseñas de otros usuarios.' });
+    }
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID de usuario inválido.' });
+
+    const { newPassword, confirmPassword } = req.body || {};
+    if (!newPassword) {
+      return res.status(400).json({ error: 'Debe ingresar la nueva contraseña.' });
+    }
+
+    const strengthError = validatePasswordStrength(String(newPassword));
+    if (strengthError) {
+      return res.status(400).json({ error: strengthError });
+    }
+
+    const actorRow = db.prepare('SELECT rol, password FROM users WHERE id = ?').get(actor.id) as { rol?: string; password?: string } | undefined;
+    if (!actorRow) {
+      return res.status(403).json({ error: 'Usuario operador inválido.' });
+    }
+    if (actorRow.rol === 'superusuario' || actorRow.password) {
+      if (!confirmPassword || !verifyPassword(String(confirmPassword), String(actorRow.password || ''))) {
+        return res.status(403).json({ error: 'Su contraseña de confirmación es incorrecta.' });
+      }
+    }
+
+    const targetRow = db.prepare('SELECT id, username, nombreApellido, rol, delegacionId FROM users WHERE id = ?').get(id) as any;
+    if (!targetRow) return res.status(404).json({ error: 'Usuario no encontrado.' });
+    if (targetRow.rol !== 'superusuario') {
+      return res.status(400).json({ error: 'Solo las cuentas de Superusuario utilizan contraseña en el sistema.' });
+    }
+    if (actor.rol !== 'superusuario') {
+      return res.status(403).json({ error: 'Solo el Superusuario puede modificar la contraseña de una cuenta Superusuario.' });
+    }
+    if (!canAccessDelegacion(actor, targetRow.delegacionId)) {
+      return res.status(403).json({ error: 'No posee autorización sobre usuarios de otra delegación.' });
+    }
+
+    db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(String(newPassword)), id);
+    revokeUserSessions(id, id === actor.id ? req.sessionTokenHash : undefined);
+
+    recordAuditLog({
+      categoria: 'SEGURIDAD',
+      operacion: 'CAMBIO_CLAVE_ADMIN',
+      modulo: 'Gestión de Usuarios',
+      entidad: 'users',
+      entidadId: String(targetRow.id),
+      descripcion: `Cambio administrativo de contraseña para ${targetRow.username} (${targetRow.nombreApellido}) ejecutado por ${actor.username}`,
+      usuario: actor.username,
+      usuarioNombre: actor.nombreApellido,
+      usuarioRol: actor.rol,
+      delegacionId: targetRow.delegacionId || actor.delegacionId || 1,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ success: true, message: 'Contraseña actualizada exitosamente.' });
+  });
+
+  // Delegated: Setup Google Authenticator (2FA) for another user
+  app.post('/api/users/:id/2fa/setup', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const actor = req.authUser!;
+      if (actor.rol !== 'superusuario' && (actor.readOnly || !actor.canManageUser2FA)) {
+        return res.status(403).json({ error: 'No posee permisos para activar o desactivar 2FA de otros usuarios.' });
+      }
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'ID de usuario inválido.' });
+
+      const targetRow = db.prepare('SELECT id, username, rol, delegacionId FROM users WHERE id = ?').get(id) as any;
+      if (!targetRow) return res.status(404).json({ error: 'Usuario no encontrado.' });
+      if (targetRow.rol === 'superusuario' && actor.rol !== 'superusuario') {
+        return res.status(403).json({ error: 'Solo el Superusuario puede gestionar el 2FA de una cuenta Superusuario.' });
+      }
+      if (!canAccessDelegacion(actor, targetRow.delegacionId)) {
+        return res.status(403).json({ error: 'No posee autorización sobre usuarios de otra delegación.' });
+      }
+
+      const manualSecret = generateBase32Secret(20);
+      const pendingEnc = encryptTotpSecret(manualSecret);
+      db.prepare('UPDATE users SET totpPendingSecretEnc = ? WHERE id = ?').run(pendingEnc, targetRow.id);
+
+      const issuer = 'S.I.S.D.I.C.';
+      const accountLabel = `${issuer}:${targetRow.username}`;
+      const otpauthUri = `otpauth://totp/${encodeURIComponent(accountLabel)}?secret=${manualSecret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+      const qrDataUrl = await QRCode.toDataURL(otpauthUri, { width: 240, margin: 1 });
+
+      res.json({ qrDataUrl, manualSecret, otpauthUri });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Error al generar configuración 2FA para el usuario.' });
+    }
+  });
+
+  // Delegated: Confirm & Enable Google Authenticator (2FA) for another user
+  app.post('/api/users/:id/2fa/enable', passwordLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
+    const actor = req.authUser!;
+    if (actor.rol !== 'superusuario' && (actor.readOnly || !actor.canManageUser2FA)) {
+      return res.status(403).json({ error: 'No posee permisos para activar 2FA de otros usuarios.' });
+    }
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID de usuario inválido.' });
+
+    const { confirmPassword, code } = req.body || {};
+    if (!code) {
+      return res.status(400).json({ error: 'Debe ingresar el código de 6 dígitos de Google Authenticator.' });
+    }
+
+    const actorRow = db.prepare('SELECT rol, password FROM users WHERE id = ?').get(actor.id) as { rol?: string; password?: string } | undefined;
+    if (!actorRow) {
+      return res.status(403).json({ error: 'Usuario operador inválido.' });
+    }
+    if (actorRow.rol === 'superusuario' || actorRow.password) {
+      if (!confirmPassword || !verifyPassword(String(confirmPassword), String(actorRow.password || ''))) {
+        return res.status(403).json({ error: 'Su contraseña de confirmación es incorrecta.' });
+      }
+    }
+
+    const targetRow = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as any;
+    if (!targetRow) return res.status(404).json({ error: 'Usuario no encontrado.' });
+    if (targetRow.rol === 'superusuario' && actor.rol !== 'superusuario') {
+      return res.status(403).json({ error: 'Solo el Superusuario puede gestionar el 2FA de una cuenta Superusuario.' });
+    }
+    if (!canAccessDelegacion(actor, targetRow.delegacionId)) {
+      return res.status(403).json({ error: 'No posee autorización sobre usuarios de otra delegación.' });
+    }
+
+    const pendingSecret = decryptTotpSecret(targetRow.totpPendingSecretEnc);
+    if (!pendingSecret) {
+      return res.status(400).json({ error: 'No hay una vinculación 2FA pendiente para este usuario. Genere un nuevo QR.' });
+    }
+
+    const check = verifyTotpCode(pendingSecret, String(code));
+    if (!check.valid) {
+      return res.status(400).json({ error: 'El código de Google Authenticator no coincide. Verifique la hora del dispositivo.' });
+    }
+
+    const { plainCodes, hashedCodes } = generateBackupCodes(8);
+    const activeEnc = encryptTotpSecret(pendingSecret);
+
+    db.prepare(`
+      UPDATE users
+      SET totpEnabled = 1,
+          totpSecretEnc = ?,
+          totpPendingSecretEnc = NULL,
+          totpBackupCodesJson = ?,
+          totpLastStep = ?
+      WHERE id = ?
+    `).run(activeEnc, JSON.stringify(hashedCodes), check.step ?? null, targetRow.id);
+
+    recordAuditLog({
+      categoria: 'SEGURIDAD',
+      operacion: '2FA_ACTIVADO_ADMIN',
+      modulo: 'Gestión de Usuarios',
+      entidad: 'users',
+      entidadId: String(targetRow.id),
+      descripcion: `Activación administrativa de Google Authenticator (2FA) para ${targetRow.username} (${targetRow.nombreApellido}) por ${actor.username}`,
+      usuario: actor.username,
+      usuarioNombre: actor.nombreApellido,
+      usuarioRol: actor.rol,
+      delegacionId: targetRow.delegacionId || actor.delegacionId || 1,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ success: true, backupCodes: plainCodes });
+  });
+
+  // Delegated: Disable / Reset Google Authenticator (2FA) for another user
+  const handleAdminDisable2FA = (req: AuthedRequest, res: Response, auditOp: '2FA_DESACTIVADO_ADMIN' | '2FA_RESET_ADMIN') => {
+    const actor = req.authUser!;
+    if (actor.rol !== 'superusuario' && (actor.readOnly || !actor.canManageUser2FA)) {
+      return res.status(403).json({ error: 'No posee permisos para desactivar 2FA de otros usuarios.' });
+    }
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID de usuario inválido.' });
+    const { confirmPassword } = req.body || {};
+    const actorRow = db.prepare('SELECT rol, password FROM users WHERE id = ?').get(actor.id) as { rol?: string; password?: string } | undefined;
+    if (!actorRow) {
+      return res.status(403).json({ error: 'Usuario operador inválido.' });
+    }
+    if (actorRow.rol === 'superusuario' || actorRow.password) {
+      if (!confirmPassword || !verifyPassword(String(confirmPassword), String(actorRow.password || ''))) {
+        return res.status(403).json({ error: 'Contraseña de confirmación incorrecta.' });
+      }
+    }
+    const targetRow = db.prepare('SELECT id, username, nombreApellido, rol, delegacionId FROM users WHERE id = ?').get(id) as any;
+    if (!targetRow) return res.status(404).json({ error: 'Usuario no encontrado.' });
+    if (targetRow.rol === 'superusuario' && actor.rol !== 'superusuario') {
+      return res.status(403).json({ error: 'Solo el Superusuario puede desactivar el 2FA de una cuenta Superusuario.' });
+    }
+    if (!canAccessDelegacion(actor, targetRow.delegacionId)) {
+      return res.status(403).json({ error: 'No posee autorización sobre usuarios de otra delegación.' });
+    }
+
+    db.prepare(`
+      UPDATE users
+      SET totpEnabled = 0,
+          totpSecretEnc = NULL,
+          totpPendingSecretEnc = NULL,
+          totpBackupCodesJson = NULL,
+          totpLastStep = NULL
+      WHERE id = ?
+    `).run(id);
+    db.prepare('DELETE FROM trusted_devices WHERE userId = ?').run(id);
+
+    recordAuditLog({
+      categoria: 'SEGURIDAD',
+      operacion: auditOp,
+      modulo: 'Gestión de Usuarios',
+      entidad: 'users',
+      entidadId: String(targetRow.id),
+      descripcion: `Desactivación administrativa de Google Authenticator (2FA) y dispositivos de confianza de ${targetRow.username} (${targetRow.nombreApellido}) por ${actor.username}`,
+      usuario: actor.username,
+      usuarioNombre: actor.nombreApellido,
+      usuarioRol: actor.rol,
+      delegacionId: targetRow.delegacionId || actor.delegacionId || 1,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ success: true });
+  };
+
+  app.post('/api/users/:id/2fa/disable', passwordLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
+    handleAdminDisable2FA(req, res, '2FA_DESACTIVADO_ADMIN');
+  });
+
+  app.post('/api/users/:id/reset-2fa', passwordLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
+    handleAdminDisable2FA(req, res, '2FA_RESET_ADMIN');
   });
 
   // Roles y Perfiles de Permisos
@@ -1749,6 +3000,8 @@ function setupApiRoutes(app: express.Express) {
         readOnly: isReadOnly,
         canExport: isSuper ? true : (r.canExport !== undefined ? Boolean(r.canExport) : true),
         canResetCounters: isSuper ? true : (isReadOnly ? false : Boolean(r.canResetCounters)),
+        canChangeUserPasswords: isSuper ? true : (isReadOnly ? false : Boolean(r.canChangeUserPasswords)),
+        canManageUser2FA: isSuper ? true : (isReadOnly ? false : Boolean(r.canManageUser2FA)),
         allowedModules: typeof r.allowedModules === 'string'
           ? (() => { try { return JSON.parse(r.allowedModules); } catch { return []; } })()
           : (Array.isArray(r.allowedModules) ? r.allowedModules : []),
@@ -1775,10 +3028,12 @@ function setupApiRoutes(app: express.Express) {
     const isReadOnly = Boolean(r.readOnly);
     const rawMods = Array.isArray(r.allowedModules) ? r.allowedModules : [];
     const safeMods = roleName === 'superusuario' ? rawMods : rawMods.filter((m: string) => m !== 'auditoria');
+    const canGrantChangePw = actor.rol === 'superusuario' || actor.canChangeUserPasswords;
+    const canGrantManage2FA = actor.rol === 'superusuario' || actor.canManageUser2FA;
     try {
       const stmt = db.prepare(`
-        INSERT INTO custom_roles (nombre, descripcion, canCreate, canEdit, canDelete, readOnly, canExport, canResetCounters, allowedModules, allDelegacionesAccess, canAdminModules, isSystem, createdAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        INSERT INTO custom_roles (nombre, descripcion, canCreate, canEdit, canDelete, readOnly, canExport, canResetCounters, canChangeUserPasswords, canManageUser2FA, allowedModules, allDelegacionesAccess, canAdminModules, isSystem, createdAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
       `);
       const info = stmt.run(
         roleName,
@@ -1789,6 +3044,8 @@ function setupApiRoutes(app: express.Express) {
         isReadOnly ? 1 : 0,
         r.canExport !== false ? 1 : 0,
         isReadOnly ? 0 : (r.canResetCounters ? 1 : 0),
+        isReadOnly ? 0 : (canGrantChangePw && r.canChangeUserPasswords ? 1 : 0),
+        isReadOnly ? 0 : (canGrantManage2FA && r.canManageUser2FA ? 1 : 0),
         JSON.stringify(safeMods),
         actor.rol === 'superusuario' && r.allDelegacionesAccess ? 1 : 0,
         isReadOnly ? 0 : (actor.rol === 'superusuario' && r.canAdminModules ? 1 : 0),
@@ -1819,6 +3076,8 @@ function setupApiRoutes(app: express.Express) {
     const isReadOnly = isSuper ? false : Boolean(r.readOnly);
     const rawMods = Array.isArray(r.allowedModules) ? r.allowedModules : [];
     const safeMods = isSuper ? rawMods : rawMods.filter((m: string) => m !== 'auditoria');
+    const canGrantChangePw = actor.rol === 'superusuario' || actor.canChangeUserPasswords;
+    const canGrantManage2FA = actor.rol === 'superusuario' || actor.canManageUser2FA;
 
     try {
       const stmt = db.prepare(`
@@ -1831,6 +3090,8 @@ function setupApiRoutes(app: express.Express) {
           readOnly = ?,
           canExport = ?,
           canResetCounters = ?,
+          canChangeUserPasswords = ?,
+          canManageUser2FA = ?,
           allowedModules = ?,
           allDelegacionesAccess = ?,
           canAdminModules = ?
@@ -1845,6 +3106,8 @@ function setupApiRoutes(app: express.Express) {
         isReadOnly ? 1 : 0,
         isSuper ? 1 : (r.canExport !== false ? 1 : 0),
         isSuper ? 1 : (isReadOnly ? 0 : (r.canResetCounters ? 1 : 0)),
+        isSuper ? 1 : (isReadOnly ? 0 : (canGrantChangePw ? (r.canChangeUserPasswords ? 1 : 0) : (existing.canChangeUserPasswords ? 1 : 0))),
+        isSuper ? 1 : (isReadOnly ? 0 : (canGrantManage2FA ? (r.canManageUser2FA ? 1 : 0) : (existing.canManageUser2FA ? 1 : 0))),
         JSON.stringify(safeMods),
         isSuper ? 1 : (actor.rol === 'superusuario' ? (r.allDelegacionesAccess ? 1 : 0) : (existing.allDelegacionesAccess ? 1 : 0)),
         isSuper ? 1 : (isReadOnly ? 0 : (actor.rol === 'superusuario' ? (r.canAdminModules ? 1 : 0) : (existing.canAdminModules ? 1 : 0))),
@@ -1889,8 +3152,13 @@ function setupApiRoutes(app: express.Express) {
 
       const customFieldsJson = typeof e.customFieldsJson === 'object' ? JSON.stringify(e.customFieldsJson) : (e.customFieldsJson || '{}');
       const stmt = db.prepare(`
-        INSERT OR REPLACE INTO expedientes (id, anio, nroExpediente, fechaIngreso, fechaVencimiento, tipoRequerimiento, juzgado, caratula, estado, customFieldsJson, delegacionId)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT OR REPLACE INTO expedientes (
+          id, anio, nroExpediente, fechaIngreso, fechaVencimiento, tipoRequerimiento,
+          juzgado, caratula, estado, tipoOficio, dependencia, plazoDias,
+          personalAsignado, prioridad, fechaElevacion, horaElevacion, nroNotaElevacion,
+          personalRecibeAjeno, observaciones, customFieldsJson, delegacionId
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const info = stmt.run(
         e.id || null,
@@ -1902,6 +3170,16 @@ function setupApiRoutes(app: express.Express) {
         e.juzgado || '',
         e.caratula || '',
         e.estado || 'En Trámite',
+        e.tipoOficio || '',
+        e.dependencia || '',
+        e.plazoDias !== undefined && e.plazoDias !== null ? Number(e.plazoDias) : null,
+        e.personalAsignado || '',
+        e.prioridad || 'Normal',
+        e.fechaElevacion || '',
+        e.horaElevacion || '',
+        e.nroNotaElevacion || '',
+        e.personalRecibeAjeno || '',
+        e.observaciones || '',
         customFieldsJson,
         targetDelId
       );
@@ -1926,6 +3204,9 @@ function setupApiRoutes(app: express.Express) {
         UPDATE expedientes SET
           anio = ?, nroExpediente = ?, fechaIngreso = ?, fechaVencimiento = ?,
           tipoRequerimiento = ?, juzgado = ?, caratula = ?, estado = ?,
+          tipoOficio = ?, dependencia = ?, plazoDias = ?, personalAsignado = ?,
+          prioridad = ?, fechaElevacion = ?, horaElevacion = ?, nroNotaElevacion = ?,
+          personalRecibeAjeno = ?, observaciones = ?,
           customFieldsJson = ?, delegacionId = ?
         WHERE id = ?
       `);
@@ -1938,6 +3219,16 @@ function setupApiRoutes(app: express.Express) {
         e.juzgado || '',
         e.caratula || '',
         e.estado || 'En Trámite',
+        e.tipoOficio || '',
+        e.dependencia || '',
+        e.plazoDias !== undefined && e.plazoDias !== null ? Number(e.plazoDias) : null,
+        e.personalAsignado || '',
+        e.prioridad || 'Normal',
+        e.fechaElevacion || '',
+        e.horaElevacion || '',
+        e.nroNotaElevacion || '',
+        e.personalRecibeAjeno || '',
+        e.observaciones || '',
         customFieldsJson,
         targetDelId,
         id
@@ -2935,6 +4226,8 @@ function setupApiRoutes(app: express.Express) {
         readOnly: isReadOnly,
         canExport: isSuper ? true : (r.canExport !== undefined ? Boolean(r.canExport) : true),
         canResetCounters: isSuper ? true : (isReadOnly ? false : Boolean(r.canResetCounters)),
+        canChangeUserPasswords: isSuper ? true : (isReadOnly ? false : Boolean(r.canChangeUserPasswords)),
+        canManageUser2FA: isSuper ? true : (isReadOnly ? false : Boolean(r.canManageUser2FA)),
         allDelegacionesAccess: Boolean(r.allDelegacionesAccess),
         canAdminModules: isSuper ? true : (isReadOnly ? false : Boolean(r.canAdminModules)),
         isSystem: Boolean(r.isSystem),
@@ -3079,12 +4372,14 @@ function setupApiRoutes(app: express.Express) {
       if (!startTime || !endTime) {
         return res.status(400).json({ error: 'startTime and endTime are required' });
       }
-      if (!confirmPassword) {
-        return res.status(400).json({ error: 'Debe ingresar su contraseña actual para confirmar la depuración.' });
+      const actorRow = db.prepare('SELECT rol, password FROM users WHERE id = ?').get(actor.id) as { rol?: string; password?: string } | undefined;
+      if (!actorRow) {
+        return res.status(403).json({ error: 'Usuario operador inválido.' });
       }
-      const actorRow = db.prepare('SELECT password FROM users WHERE id = ?').get(actor.id) as { password?: string } | undefined;
-      if (!actorRow?.password || !verifyPassword(String(confirmPassword), actorRow.password)) {
-        return res.status(403).json({ error: 'Contraseña de confirmación incorrecta. Operación cancelada.' });
+      if (actorRow.rol === 'superusuario' || actorRow.password) {
+        if (!confirmPassword || !verifyPassword(String(confirmPassword), String(actorRow.password || ''))) {
+          return res.status(403).json({ error: 'Contraseña de confirmación incorrecta. Operación cancelada.' });
+        }
       }
 
       const effectiveDelId = actor.rol === 'superusuario' || actor.allDelegacionesAccess
@@ -3264,12 +4559,14 @@ function setupApiRoutes(app: express.Express) {
         clearDynamicFields = false
       } = req.body || {};
 
-      if (!confirmPassword) {
-        return res.status(400).json({ error: 'Debe ingresar su contraseña actual para confirmar el vaciado de datos.' });
+      const actorRow = db.prepare('SELECT rol, password FROM users WHERE id = ?').get(actor.id) as { rol?: string; password?: string } | undefined;
+      if (!actorRow) {
+        return res.status(403).json({ error: 'Usuario operador inválido.' });
       }
-      const actorRow = db.prepare('SELECT password FROM users WHERE id = ?').get(actor.id) as { password?: string } | undefined;
-      if (!actorRow?.password || !verifyPassword(String(confirmPassword), actorRow.password)) {
-        return res.status(403).json({ error: 'Contraseña de confirmación incorrecta. Operación cancelada.' });
+      if (actorRow.rol === 'superusuario' || actorRow.password) {
+        if (!confirmPassword || !verifyPassword(String(confirmPassword), String(actorRow.password || ''))) {
+          return res.status(403).json({ error: 'Contraseña de confirmación incorrecta. Operación cancelada.' });
+        }
       }
 
       const clearTx = db.transaction(() => {
@@ -3418,8 +4715,13 @@ function setupApiRoutes(app: express.Express) {
         // Insert / Upsert records
         if (entities.expedientes && Array.isArray(data.expedientes)) {
           const insertStmt = db.prepare(`
-            INSERT OR REPLACE INTO expedientes (id, anio, nroExpediente, fechaIngreso, fechaVencimiento, tipoRequerimiento, juzgado, caratula, estado, customFieldsJson, delegacionId)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR REPLACE INTO expedientes (
+              id, anio, nroExpediente, fechaIngreso, fechaVencimiento, tipoRequerimiento,
+              juzgado, caratula, estado, tipoOficio, dependencia, plazoDias,
+              personalAsignado, prioridad, fechaElevacion, horaElevacion, nroNotaElevacion,
+              personalRecibeAjeno, observaciones, customFieldsJson, delegacionId
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `);
           for (const item of data.expedientes) {
             const t = parseDateToTimeServer(item.fechaIngreso);
@@ -3434,6 +4736,16 @@ function setupApiRoutes(app: express.Express) {
                 item.juzgado || '',
                 item.caratula || '',
                 item.estado || 'En Trámite',
+                item.tipoOficio || '',
+                item.dependencia || '',
+                item.plazoDias !== undefined && item.plazoDias !== null ? Number(item.plazoDias) : null,
+                item.personalAsignado || '',
+                item.prioridad || 'Normal',
+                item.fechaElevacion || '',
+                item.horaElevacion || '',
+                item.nroNotaElevacion || '',
+                item.personalRecibeAjeno || '',
+                item.observaciones || '',
                 typeof item.customFieldsJson === 'object' ? JSON.stringify(item.customFieldsJson) : (item.customFieldsJson || null),
                 item.delegacionId || delegacionId || 1
               );
@@ -3794,7 +5106,7 @@ async function startServer() {
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Sispol-Session');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Sispol-Session, X-Sispol-Device');
       }
     }
     if (req.method === 'OPTIONS') {

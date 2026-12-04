@@ -18,6 +18,7 @@ import { UsersManagementModule } from './components/settings/UsersManagementModu
 import { ModuleOrderManagerModal, DEFAULT_NAV_MODULES } from './components/settings/ModuleOrderManagerModal';
 import { LoginView } from './components/auth/LoginView';
 import { ChangePasswordModal } from './components/auth/ChangePasswordModal';
+import { TwoFactorSettingsModal } from './components/auth/TwoFactorSettingsModal';
 import { NumerarioModule } from './components/numerario/NumerarioModule';
 import { TareasRealizadasModule } from './components/tareas/TareasRealizadasModule';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
@@ -79,9 +80,18 @@ export default function App() {
   // Navigation & UI State
   const [currentModule, setCurrentModule] = useState<string>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('sispol_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const mainRef = useRef<HTMLElement | null>(null);
   const [selectedYear, setSelectedYear] = useState<string>('2026');
   const [isQuickNewOpen, setIsQuickNewOpen] = useState(false);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
+  const [isTwoFactorOpen, setIsTwoFactorOpen] = useState(false);
   const [isModuleAdminOpen, setIsModuleAdminOpen] = useState(false);
   const [charlaToastDismissed, setCharlaToastDismissed] = useState<boolean>(() => {
     try {
@@ -396,6 +406,13 @@ export default function App() {
         setCurrentModule(fallback);
         return;
       }
+      if (
+        currentModule === 'usuarios' &&
+        !currentUser.readOnly &&
+        (currentUser.canChangeUserPasswords || currentUser.canManageUser2FA)
+      ) {
+        return;
+      }
       const allowed = currentUser.allowedModules;
       if (Array.isArray(allowed) && allowed.length > 0) {
         const isStandardAllowed = allowed.includes(currentModule);
@@ -411,6 +428,42 @@ export default function App() {
       }
     }
   }, [currentUser, currentModule, navModulesConfig]);
+
+  // Automatically tag wide data tables inside <main> with data-label attributes for horizontal-scroll-free mobile cards
+  useEffect(() => {
+    const root = mainRef.current;
+    if (!root) return;
+
+    const tagResponsiveTables = () => {
+      const tables = root.querySelectorAll('table');
+      tables.forEach((table) => {
+        if (table.classList.contains('no-card-stack')) return;
+        const headers = Array.from(table.querySelectorAll('thead th')).map((th) =>
+          (th.textContent || '').replace(/\s+/g, ' ').trim()
+        );
+        if (headers.length < 4) return;
+        table.classList.add('sispol-card-table');
+        const rows = table.querySelectorAll('tbody tr');
+        rows.forEach((tr) => {
+          const cells = Array.from(tr.children).filter((el): el is HTMLElement => el.tagName === 'TD');
+          cells.forEach((td, idx) => {
+            if (td.hasAttribute('colspan')) return;
+            const label = headers[idx] || '';
+            if (label && td.getAttribute('data-label') !== label) {
+              td.setAttribute('data-label', label);
+            }
+          });
+        });
+      });
+    };
+
+    tagResponsiveTables();
+    const observer = new MutationObserver(() => {
+      tagResponsiveTables();
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [currentUser, currentModule, isLoading]);
 
   // If user is not logged in, show official LoginView immediately (zero delay)
   if (!currentUser) {
@@ -469,6 +522,14 @@ export default function App() {
       {/* Top Header */}
       <Header
         onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleDesktopSidebar={() => {
+          setSidebarCollapsed((prev) => {
+            const next = !prev;
+            try { localStorage.setItem('sispol_sidebar_collapsed', next ? '1' : '0'); } catch {}
+            return next;
+          });
+        }}
         institutionalConfig={institutionalConfig}
         onOpenQuickNew={canQuickCreate ? () => setIsQuickNewOpen(true) : undefined}
         currentUser={currentUser}
@@ -476,6 +537,7 @@ export default function App() {
         activeDelegacionId={activeDelegacionId}
         onChangeDelegacion={handleChangeDelegacion}
         onOpenChangePassword={() => setIsChangePasswordOpen(true)}
+        onOpenTwoFactor={() => setIsTwoFactorOpen(true)}
         onLogout={() => handleLogout('manual')}
         isDarkMode={isDarkMode}
         onToggleDarkMode={() => setIsDarkMode(!isDarkMode)}
@@ -484,7 +546,7 @@ export default function App() {
         onNavigate={(mod) => setCurrentModule(mod)}
       />
 
-      <div className="flex-1 flex flex-row w-full max-w-full overflow-hidden">
+      <div className="flex-1 flex flex-row w-full max-w-full min-w-0 overflow-x-hidden">
         {/* Navigation Sidebar */}
         <Sidebar
           currentModule={currentModule}
@@ -498,6 +560,7 @@ export default function App() {
             }
           }}
           isOpen={sidebarOpen}
+          desktopCollapsed={sidebarCollapsed}
           onClose={() => setSidebarOpen(false)}
           institutionalConfig={institutionalConfig}
           currentUser={currentUser}
@@ -512,7 +575,7 @@ export default function App() {
         />
 
         {/* Main Content Area */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">
+        <main ref={mainRef} className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden sispol-main p-3 sm:p-5 lg:p-7 max-w-[1600px] mx-auto w-full">
           {currentModule === 'dashboard' && (
             <ExecutiveDashboard
               expedientes={filteredData.expedientes}
@@ -739,6 +802,14 @@ export default function App() {
         onClose={() => setIsChangePasswordOpen(false)}
         currentUser={currentUser}
         onPasswordChanged={(updated) => setCurrentUser(updated)}
+      />
+
+      {/* Two-Factor Google Authenticator & Trusted Devices Modal */}
+      <TwoFactorSettingsModal
+        isOpen={isTwoFactorOpen}
+        onClose={() => setIsTwoFactorOpen(false)}
+        currentUser={currentUser}
+        onUserUpdated={(updated) => setCurrentUser(updated)}
       />
 
       {/* Module Order & Submodules Manager Modal */}

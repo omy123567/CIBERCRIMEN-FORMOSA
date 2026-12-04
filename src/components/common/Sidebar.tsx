@@ -35,6 +35,7 @@ interface SidebarProps {
   currentModule: string;
   onSelectModule: (module: string) => void;
   isOpen: boolean;
+  desktopCollapsed?: boolean;
   onClose: () => void;
   institutionalConfig: InstitutionalConfig;
   currentUser: SisPolUser;
@@ -83,6 +84,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentModule,
   onSelectModule,
   isOpen,
+  desktopCollapsed = false,
   onClose,
   institutionalConfig,
   currentUser,
@@ -140,6 +142,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
     if (item.id === 'modulos') {
       return canReorder;
+    }
+
+    if (
+      item.id === 'usuarios' &&
+      !Boolean(currentUser.readOnly) &&
+      (Boolean(currentUser.canChangeUserPasswords) || Boolean(currentUser.canManageUser2FA))
+    ) {
+      return true;
     }
 
     return (currentUser.allowedModules || []).includes(item.id);
@@ -234,9 +244,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Sidebar Container */}
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-64 bg-slate-900 border-r border-slate-800 flex flex-col justify-between transition-transform duration-200 ease-in-out ${
+        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-64 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col justify-between transition-transform duration-200 ease-in-out ${
           isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-        }`}
+        } ${desktopCollapsed ? 'lg:hidden' : ''}`}
       >
         <div className="overflow-y-auto flex-1 custom-scrollbar">
           {/* Unit Branding Header */}

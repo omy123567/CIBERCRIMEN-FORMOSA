@@ -22,7 +22,10 @@ import {
   Calendar,
   MapPin,
   Check,
-  ExternalLink
+  ExternalLink,
+  Smartphone,
+  PanelLeftClose,
+  PanelLeftOpen
 } from 'lucide-react';
 import { InstitutionalConfig, SisPolUser, SisPolDelegacion, Charla } from '../../types/sgp';
 import { syncWithServer } from '../../db/dexieDb';
@@ -32,6 +35,8 @@ import { getUpcomingCharlasReminders } from '../../utils/charlaReminders';
 
 interface HeaderProps {
   onToggleSidebar: () => void;
+  sidebarCollapsed?: boolean;
+  onToggleDesktopSidebar?: () => void;
   institutionalConfig: InstitutionalConfig;
   onOpenQuickNew?: () => void;
   currentUser: SisPolUser;
@@ -39,6 +44,7 @@ interface HeaderProps {
   activeDelegacionId: number;
   onChangeDelegacion: (id: number) => void;
   onOpenChangePassword: () => void;
+  onOpenTwoFactor?: () => void;
   onLogout: () => void;
   isDarkMode: boolean;
   onToggleDarkMode: () => void;
@@ -49,6 +55,8 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   onToggleSidebar,
+  sidebarCollapsed = false,
+  onToggleDesktopSidebar,
   institutionalConfig,
   onOpenQuickNew,
   currentUser,
@@ -56,6 +64,7 @@ export const Header: React.FC<HeaderProps> = ({
   activeDelegacionId,
   onChangeDelegacion,
   onOpenChangePassword,
+  onOpenTwoFactor,
   onLogout,
   isDarkMode,
   onToggleDarkMode,
@@ -185,37 +194,49 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-30 flex items-center justify-between gap-4 px-4 sm:px-6 py-2.5 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 text-white shadow-xs">
+    <header className="sticky top-0 z-30 flex items-center justify-between gap-2 sm:gap-4 px-2.5 sm:px-6 py-2.5 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 text-white shadow-xs max-w-full">
       {/* Zone 1: Wordmark & Active Delegation Title */}
-      <div className="flex items-center gap-3 shrink-0">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 md:flex-initial">
         <button
           onClick={onToggleSidebar}
-          className="lg:hidden p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+          className="lg:hidden p-1.5 sm:p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
           aria-label="Abrir menú"
         >
           <Menu className="w-5 h-5" />
         </button>
 
-        <div className="flex items-center gap-2.5">
+        {onToggleDesktopSidebar && (
+          <button
+            type="button"
+            onClick={onToggleDesktopSidebar}
+            className="hidden lg:inline-flex p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+            title={sidebarCollapsed ? 'Mostrar barra lateral de módulos' : 'Ocultar barra lateral para ampliar pantalla'}
+            aria-label={sidebarCollapsed ? 'Mostrar menú lateral' : 'Ocultar menú lateral'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="w-5 h-5" /> : <PanelLeftClose className="w-5 h-5" />}
+          </button>
+        )}
+
+        <div className="flex items-center gap-2 min-w-0">
           <img
             src={institutionalConfig.logoDataUrl || '/logo-sisdic.png'}
             alt="Escudo S.I.S.D.I.C."
-            className="w-9 h-9 rounded-full object-cover ring-2 ring-blue-500/40 bg-slate-950"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover ring-2 ring-blue-500/40 bg-slate-950 shrink-0"
             onError={(e) => {
               (e.currentTarget as HTMLImageElement).src = '/logo-dgpc.png';
             }}
           />
-          <div className="flex flex-col">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-black tracking-tight text-white whitespace-nowrap">
+          <div className="flex flex-col min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <span className="text-xs sm:text-sm font-black tracking-tight text-white truncate">
                 {institutionalConfig.systemName || 'S.I.S.D.I.C.'}
               </span>
-              <span className="hidden sm:inline-block text-[10px] px-2 py-0.2 rounded-full font-bold bg-blue-600/30 text-blue-300 border border-blue-500/30">
+              <span className="hidden sm:inline-block text-[10px] px-2 py-0.2 rounded-full font-bold bg-blue-600/30 text-blue-300 border border-blue-500/30 shrink-0">
                 {activeDel?.codigo || 'DPC'}
               </span>
             </div>
             {/* Header branding with active delegation name */}
-            <span className="text-[10px] text-slate-300 font-semibold truncate max-w-xs sm:max-w-md md:max-w-xl">
+            <span className="text-[9px] sm:text-[10px] text-slate-300 font-semibold truncate max-w-[160px] sm:max-w-md md:max-w-sm lg:max-w-md">
               POLICÍA DE LA PROVINCIA DE FORMOSA - {activeDel?.nombre?.toUpperCase() || institutionalConfig.subdivision}
             </span>
           </div>
@@ -223,7 +244,7 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Zone 2: Date & Time + Delegation Switcher right below it */}
-      <div className="hidden md:flex flex-col items-center justify-center text-center">
+      <div className="hidden xl:flex flex-col items-center justify-center text-center shrink-0">
         {/* Date and Time visualizer */}
         <div className="flex items-center gap-1.5 text-xs text-blue-300 font-medium">
           <Clock className="w-3.5 h-3.5 text-blue-400" />
@@ -257,7 +278,7 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Zone 3: Online Status, Actions, Dark Mode & User Profile */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {/* Real-time Online / Sync Indicator */}
         <button
           onClick={handleManualSync}
@@ -534,14 +555,38 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </div>
 
-              {/* Action: Change Password */}
-              <button
-                onClick={onOpenChangePassword}
-                className="w-full flex items-center gap-2 px-3 py-2 text-slate-300 hover:text-white hover:bg-slate-800 rounded-xl transition-colors text-left"
-              >
-                <KeyRound className="w-4 h-4 text-blue-400" />
-                <span>Cambiar Mi Contraseña</span>
-              </button>
+              {/* Action: Change Password (Superusuario only) */}
+              {currentUser.rol === 'superusuario' && (
+                <button
+                  onClick={onOpenChangePassword}
+                  className="w-full flex items-center gap-2 px-3 py-2 text-slate-300 hover:text-white hover:bg-slate-800 rounded-xl transition-colors text-left"
+                >
+                  <KeyRound className="w-4 h-4 text-blue-400" />
+                  <span>Cambiar Mi Contraseña</span>
+                </button>
+              )}
+
+              {/* Action: 2FA Google Authenticator & Trusted Devices */}
+              {onOpenTwoFactor && (
+                <button
+                  onClick={onOpenTwoFactor}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2 text-slate-300 hover:text-white hover:bg-slate-800 rounded-xl transition-colors text-left"
+                >
+                  <span className="flex items-center gap-2">
+                    <Smartphone className="w-4 h-4 text-emerald-400" />
+                    <span>Google Authenticator (2FA)</span>
+                  </span>
+                  <span
+                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${
+                      currentUser.totpEnabled
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {currentUser.totpEnabled ? 'Activo' : 'Inactivo'}
+                  </span>
+                </button>
+              )}
 
               {/* Action: Admin Modules if authorized */}
               {perms.canAdminModules && onOpenModuleAdmin && (

@@ -18,11 +18,59 @@ import {
   NumerarioSerie,
   FolioRegistro,
   CustomRoleDefinition,
-  AuditCategory
+  AuditCategory,
+  TwoFactorStatusResponse
 } from '../types/sgp';
 import { initialSgpBackup, initialInstitutionalConfig } from './sgpInitialData';
 
 const SESSION_TOKEN_KEY = 'sispol_session_token';
+const TRUSTED_DEVICES_MAP_KEY = 'sispol_trusted_devices_v1';
+
+export function getStoredTrustedDeviceToken(username?: string | null): string | null {
+  if (typeof window === 'undefined' || !username) return null;
+  try {
+    const raw = localStorage.getItem(TRUSTED_DEVICES_MAP_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw);
+    const val = map?.[username.trim().toLowerCase()];
+    return typeof val === 'string' && val ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredTrustedDeviceToken(username: string | undefined | null, token: string | null): void {
+  if (typeof window === 'undefined' || !username) return;
+  try {
+    const raw = localStorage.getItem(TRUSTED_DEVICES_MAP_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    const key = username.trim().toLowerCase();
+    if (token) {
+      map[key] = token;
+    } else {
+      delete map[key];
+    }
+    localStorage.setItem(TRUSTED_DEVICES_MAP_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+export function detectBrowserDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Navegador Web';
+  const ua = navigator.userAgent || '';
+  let browser = 'Navegador Web';
+  if (/Edg\//i.test(ua)) browser = 'Microsoft Edge';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Google Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Mozilla Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
+
+  let os = 'Equipo';
+  if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/iPhone|iPad/i.test(ua)) os = 'iOS';
+  else if (/Mac OS/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+  return `${browser} en ${os}`;
+}
 
 export function getSessionToken(): string | null {
   if (typeof window === 'undefined') return null;
@@ -51,7 +99,7 @@ export function getSessionHeaders(): Record<string, string> {
 
 export function sanitizeClientUser<T extends Record<string, any>>(u: T): T {
   if (!u || typeof u !== 'object') return u;
-  const { password: _pw, sessionToken: _st, ...rest } = u;
+  const { password: _pw, sessionToken: _st, trustedDeviceToken: _td, trustedDeviceUsed: _tu, usedBackupCode: _ub, ...rest } = u;
   return rest as T;
 }
 
@@ -931,14 +979,31 @@ class SgpManager {
   public async authenticate(
     username: string,
     pass: string
-  ): Promise<{ user?: SisPolUser; error?: string }> {
+  ): Promise<{
+    user?: SisPolUser;
+    requires2FA?: boolean;
+    challengeToken?: string;
+    username?: string;
+    nombreApellido?: string;
+    trustedDeviceExpired?: boolean;
+    error?: string;
+  }> {
     const cleanUser = username.trim();
+    const storedDeviceToken = getStoredTrustedDeviceToken(cleanUser);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (storedDeviceToken) {
+        headers['X-Sispol-Device'] = storedDeviceToken;
+      }
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: cleanUser, password: pass })
+        headers,
+        body: JSON.stringify({
+          username: cleanUser,
+          password: pass,
+          trustedDeviceToken: storedDeviceToken || undefined
+        })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -946,8 +1011,23 @@ class SgpManager {
           error: data.error || 'Credenciales inválidas. Verifique usuario y contraseña.'
         };
       }
+      if (data.requires2FA && data.challengeToken) {
+        if (data.trustedDeviceExpired) {
+          setStoredTrustedDeviceToken(cleanUser, null);
+        }
+        return {
+          requires2FA: true,
+          challengeToken: String(data.challengeToken),
+          username: String(data.username || cleanUser),
+          nombreApellido: String(data.nombreApellido || ''),
+          trustedDeviceExpired: Boolean(data.trustedDeviceExpired)
+        };
+      }
       if (data.sessionToken) {
         setSessionToken(String(data.sessionToken));
+      }
+      if (data.trustedDeviceToken) {
+        setStoredTrustedDeviceToken(data.username || cleanUser, String(data.trustedDeviceToken));
       }
       const cleanObj = sanitizeClientUser(data) as SisPolUser;
       if (typeof cleanObj.allowedModules === 'string') {
@@ -968,6 +1048,237 @@ class SgpManager {
         error: 'No se pudo conectar con el servidor de autenticación central.'
       };
     }
+  }
+
+  public async verifyTwoFactorLogin(
+    challengeToken: string,
+    code: string,
+    trustDevice: boolean,
+    deviceLabel?: string
+  ): Promise<{ user?: SisPolUser; usedBackupCode?: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/auth/login/2fa', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          challengeToken,
+          code: code.trim(),
+          trustDevice,
+          deviceLabel: deviceLabel?.trim() || undefined
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { error: data.error || 'Código de verificación inválido.' };
+      }
+      if (data.sessionToken) {
+        setSessionToken(String(data.sessionToken));
+      }
+      if (data.trustedDeviceToken && data.username) {
+        setStoredTrustedDeviceToken(String(data.username), String(data.trustedDeviceToken));
+      }
+      const cleanObj = sanitizeClientUser(data) as SisPolUser;
+      if (typeof cleanObj.allowedModules === 'string') {
+        try { cleanObj.allowedModules = JSON.parse(cleanObj.allowedModules); } catch { cleanObj.allowedModules = []; }
+      }
+      if (typeof cleanObj.allowedDelegacionIds === 'string') {
+        try { cleanObj.allowedDelegacionIds = JSON.parse(cleanObj.allowedDelegacionIds); } catch { cleanObj.allowedDelegacionIds = [cleanObj.delegacionId || 1]; }
+      }
+      if (cleanObj && cleanObj.id) {
+        try {
+          await db.open();
+          await db.users.put(cleanObj);
+        } catch {}
+      }
+      return { user: cleanObj, usedBackupCode: Boolean(data.usedBackupCode) };
+    } catch {
+      return { error: 'No se pudo conectar con el servidor de autenticación central.' };
+    }
+  }
+
+  public async getTwoFactorStatus(username?: string): Promise<TwoFactorStatusResponse> {
+    const headers: Record<string, string> = {};
+    const td = getStoredTrustedDeviceToken(username);
+    if (td) headers['X-Sispol-Device'] = td;
+    const res = await apiFetch('/api/auth/2fa/status', { headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudo consultar el estado 2FA.');
+    }
+    return data as TwoFactorStatusResponse;
+  }
+
+  public async setupTwoFactor(): Promise<{ qrDataUrl: string; manualSecret: string; otpauthUri: string }> {
+    const res = await apiFetch('/api/auth/2fa/setup', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudo iniciar la configuración de Google Authenticator.');
+    }
+    return data;
+  }
+
+  public async enableTwoFactor(
+    username: string,
+    password: string,
+    code: string,
+    trustCurrentDevice: boolean,
+    deviceLabel?: string
+  ): Promise<{ backupCodes: string[] }> {
+    const res = await apiFetch('/api/auth/2fa/enable', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        password,
+        code: code.trim(),
+        trustCurrentDevice,
+        deviceLabel: deviceLabel?.trim() || undefined
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudo activar Google Authenticator.');
+    }
+    if (data.trustedDeviceToken) {
+      setStoredTrustedDeviceToken(username, String(data.trustedDeviceToken));
+    }
+    return { backupCodes: Array.isArray(data.backupCodes) ? data.backupCodes : [] };
+  }
+
+  public async disableTwoFactor(username: string, password: string, code: string): Promise<void> {
+    const res = await apiFetch('/api/auth/2fa/disable', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, code: code.trim() })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudo desactivar Google Authenticator.');
+    }
+    setStoredTrustedDeviceToken(username, null);
+  }
+
+  public async trustCurrentDevice(
+    username: string,
+    code: string,
+    deviceLabel?: string
+  ): Promise<{ deviceLabel: string; expiresAt: number }> {
+    const res = await apiFetch('/api/auth/2fa/trusted-devices/current', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code.trim(), deviceLabel: deviceLabel?.trim() || undefined })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudo registrar el dispositivo de confianza.');
+    }
+    if (data.trustedDeviceToken) {
+      setStoredTrustedDeviceToken(username, String(data.trustedDeviceToken));
+    }
+    return { deviceLabel: data.deviceLabel, expiresAt: data.expiresAt };
+  }
+
+  public async revokeTrustedDevice(deviceId: number, username?: string, isCurrent?: boolean): Promise<void> {
+    const headers: Record<string, string> = {};
+    const td = getStoredTrustedDeviceToken(username);
+    if (td) headers['X-Sispol-Device'] = td;
+    const res = await apiFetch(`/api/auth/2fa/trusted-devices/${deviceId}`, {
+      method: 'DELETE',
+      headers
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudo revocar el dispositivo.');
+    }
+    if (isCurrent && username) {
+      setStoredTrustedDeviceToken(username, null);
+    }
+  }
+
+  public async revokeAllTrustedDevices(username?: string): Promise<void> {
+    const res = await apiFetch('/api/auth/2fa/trusted-devices', { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudieron revocar los dispositivos.');
+    }
+    if (username) {
+      setStoredTrustedDeviceToken(username, null);
+    }
+  }
+
+  public async adminChangeUserPassword(userId: number, newPassword: string, confirmPassword: string): Promise<void> {
+    const res = await apiFetch(`/api/users/${userId}/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newPassword, confirmPassword })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudo cambiar la contraseña del usuario.');
+    }
+    this.notify();
+  }
+
+  public async adminSetupUserTwoFactor(userId: number): Promise<{ qrDataUrl: string; manualSecret: string; otpauthUri: string }> {
+    const res = await apiFetch(`/api/users/${userId}/2fa/setup`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudo generar el código QR para el usuario.');
+    }
+    return data;
+  }
+
+  public async adminEnableUserTwoFactor(
+    userId: number,
+    confirmPassword: string,
+    code: string
+  ): Promise<{ backupCodes: string[] }> {
+    const res = await apiFetch(`/api/users/${userId}/2fa/enable`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmPassword, code: code.trim() })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudo activar Google Authenticator para el usuario.');
+    }
+    try {
+      await db.users.update(userId, { totpEnabled: true });
+    } catch {}
+    this.notify();
+    return { backupCodes: Array.isArray(data.backupCodes) ? data.backupCodes : [] };
+  }
+
+  public async adminDisableUserTwoFactor(userId: number, confirmPassword: string): Promise<void> {
+    const res = await apiFetch(`/api/users/${userId}/2fa/disable`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmPassword })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudo desactivar el 2FA del usuario.');
+    }
+    try {
+      await db.users.update(userId, { totpEnabled: false });
+    } catch {}
+    this.notify();
+  }
+
+  public async adminResetUserTwoFactor(userId: number, confirmPassword: string): Promise<void> {
+    const res = await apiFetch(`/api/users/${userId}/reset-2fa`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmPassword })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'No se pudo restablecer el 2FA del usuario.');
+    }
+    try {
+      await db.users.update(userId, { totpEnabled: false });
+    } catch {}
+    this.notify();
   }
 
   public async logoutServer(): Promise<void> {
@@ -1008,19 +1319,95 @@ class SgpManager {
   // --- Delegaciones Management ---
   public async getDelegaciones(): Promise<SisPolDelegacion[]> {
     await this.initialize();
+    if (this.hasActiveClientSession()) {
+      try {
+        const res = await apiFetch('/api/delegaciones');
+        if (res.ok) {
+          const list = await res.json();
+          if (Array.isArray(list) && list.length > 0) {
+            await db.delegaciones.clear();
+            await db.delegaciones.bulkAdd(list);
+            return list;
+          }
+        }
+      } catch {
+        // Fallback to local cache
+      }
+    }
     return await db.delegaciones.toArray();
   }
 
-  public async addDelegacion(del: SisPolDelegacion): Promise<number> {
+  public async addDelegacion(del: Omit<SisPolDelegacion, 'id'>): Promise<SisPolDelegacion> {
     await this.initialize();
-    const id = await db.delegaciones.add(del);
+    const res = await apiFetch('/api/delegaciones', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(del)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || 'No se pudo crear la delegación.');
+    }
+    const created: SisPolDelegacion = body;
+    if (created.id) {
+      await db.delegaciones.put(created);
+    }
+    try {
+      const rawUser = localStorage.getItem('sispol_current_user');
+      if (rawUser && created.id) {
+        const parsed = JSON.parse(rawUser);
+        if (parsed?.rol === 'superusuario') {
+          const prevIds: number[] = Array.isArray(parsed.allowedDelegacionIds) ? parsed.allowedDelegacionIds : [];
+          if (!prevIds.includes(created.id)) {
+            parsed.allowedDelegacionIds = [...prevIds, created.id];
+            localStorage.setItem('sispol_current_user', JSON.stringify(parsed));
+          }
+        }
+      }
+    } catch {}
+    await this.syncWithServer();
     this.notify();
-    return id;
+    return created;
   }
 
-  public async updateDelegacion(id: number, changes: Partial<SisPolDelegacion>): Promise<void> {
+  public async updateDelegacion(id: number, changes: Partial<SisPolDelegacion>): Promise<SisPolDelegacion> {
     await this.initialize();
-    await db.delegaciones.update(id, changes);
+    const res = await apiFetch(`/api/delegaciones/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(changes)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || 'No se pudo actualizar la delegación.');
+    }
+    const updated: SisPolDelegacion = body;
+    await db.delegaciones.put(updated);
+    this.notify();
+    return updated;
+  }
+
+  public async deleteDelegacion(id: number): Promise<void> {
+    await this.initialize();
+    const res = await apiFetch(`/api/delegaciones/${id}`, {
+      method: 'DELETE'
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || 'No se pudo eliminar la delegación.');
+    }
+    await db.delegaciones.delete(id);
+    try {
+      const rawUser = localStorage.getItem('sispol_current_user');
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser);
+        if (Array.isArray(parsed?.allowedDelegacionIds)) {
+          parsed.allowedDelegacionIds = parsed.allowedDelegacionIds.filter((dId: number) => dId !== id);
+          localStorage.setItem('sispol_current_user', JSON.stringify(parsed));
+        }
+      }
+    } catch {}
+    await this.syncWithServer();
     this.notify();
   }
 

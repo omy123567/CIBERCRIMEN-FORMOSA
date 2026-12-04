@@ -26,7 +26,8 @@ import {
   FilePlus2,
   RotateCcw,
   Download,
-  CheckCircle2
+  CheckCircle2,
+  Smartphone
 } from 'lucide-react';
 import { SisPolUser, SisPolDelegacion, UserRole, CustomRoleDefinition } from '../../types/sgp';
 import { sgpManager, sanitizeClientUser } from '../../db/dexieDb';
@@ -76,7 +77,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
   onRefresh
 }) => {
   const perms = usePermissions();
-  const [activeTab, setActiveTab] = useState<'users' | 'roles'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'roles' | 'delegaciones'>('users');
   const [users, setUsers] = useState<SisPolUser[]>([]);
   const [roles, setRoles] = useState<CustomRoleDefinition[]>([]);
 
@@ -93,6 +94,31 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
   const [actionFeedback, setActionFeedback] = useState<{ success: boolean; message: string } | null>(null);
   const [deleteUserConfirm, setDeleteUserConfirm] = useState<{ id: number; username: string } | null>(null);
   const [deleteRoleConfirm, setDeleteRoleConfirm] = useState<CustomRoleDefinition | null>(null);
+  const [reset2faTarget, setReset2faTarget] = useState<{ id: number; username: string } | null>(null);
+  const [reset2faPassword, setReset2faPassword] = useState('');
+  const [reset2faError, setReset2faError] = useState<string | null>(null);
+  const [reset2faLoading, setReset2faLoading] = useState(false);
+
+  // Delegated Password Change Modal State
+  const [changePwTarget, setChangePwTarget] = useState<{ id: number; username: string; nombreApellido: string } | null>(null);
+  const [changePwNew, setChangePwNew] = useState('');
+  const [changePwConfirmNew, setChangePwConfirmNew] = useState('');
+  const [changePwActorPass, setChangePwActorPass] = useState('');
+  const [changePwShowPass, setChangePwShowPass] = useState(false);
+  const [changePwError, setChangePwError] = useState<string | null>(null);
+  const [changePwLoading, setChangePwLoading] = useState(false);
+
+  // Delegated 2FA Activation Modal State
+  const [setup2faTarget, setSetup2faTarget] = useState<{ id: number; username: string; nombreApellido: string } | null>(null);
+  const [setup2faQr, setSetup2faQr] = useState<string>('');
+  const [setup2faSecret, setSetup2faSecret] = useState<string>('');
+  const [setup2faCode, setSetup2faCode] = useState<string>('');
+  const [setup2faActorPass, setSetup2faActorPass] = useState<string>('');
+  const [setup2faBackupCodes, setSetup2faBackupCodes] = useState<string[] | null>(null);
+  const [setup2faError, setSetup2faError] = useState<string | null>(null);
+  const [setup2faLoading, setSetup2faLoading] = useState<boolean>(false);
+  const [copiedSecret, setCopiedSecret] = useState<boolean>(false);
+
   const [rol, setRol] = useState<UserRole>('Operador');
   const [delegacionId, setDelegacionId] = useState<number>(delegaciones[0]?.id || 1);
   const [canCreate, setCanCreate] = useState<boolean>(true);
@@ -101,6 +127,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
   const [readOnly, setReadOnly] = useState<boolean>(false);
   const [canExport, setCanExport] = useState<boolean>(true);
   const [canResetCounters, setCanResetCounters] = useState<boolean>(false);
+  const [canChangeUserPasswords, setCanChangeUserPasswords] = useState<boolean>(false);
+  const [canManageUser2FA, setCanManageUser2FA] = useState<boolean>(false);
   const [canAdminModules, setCanAdminModules] = useState<boolean>(false);
   const [allowedDelegacionIds, setAllowedDelegacionIds] = useState<number[]>([delegaciones[0]?.id || 1]);
   const [allowedModules, setAllowedModules] = useState<string[]>([
@@ -130,6 +158,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
   const [roleReadOnly, setRoleReadOnly] = useState(false);
   const [roleCanExport, setRoleCanExport] = useState(true);
   const [roleCanResetCounters, setRoleCanResetCounters] = useState(false);
+  const [roleCanChangeUserPasswords, setRoleCanChangeUserPasswords] = useState(false);
+  const [roleCanManageUser2FA, setRoleCanManageUser2FA] = useState(false);
   const [roleAllDelegaciones, setRoleAllDelegaciones] = useState(false);
   const [roleCanAdminModules, setRoleCanAdminModules] = useState(false);
   const [roleAllowedModules, setRoleAllowedModules] = useState<string[]>([
@@ -140,6 +170,17 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     'personas'
   ]);
   const [roleError, setRoleError] = useState<string | null>(null);
+
+  // Delegaciones Tab & Modal State
+  const [searchDelegacion, setSearchDelegacion] = useState('');
+  const [isDelegacionModalOpen, setIsDelegacionModalOpen] = useState(false);
+  const [editingDelegacion, setEditingDelegacion] = useState<SisPolDelegacion | null>(null);
+  const [delCodigo, setDelCodigo] = useState('');
+  const [delNombre, setDelNombre] = useState('');
+  const [delCiudad, setDelCiudad] = useState('');
+  const [delError, setDelError] = useState<string | null>(null);
+  const [delSaving, setDelSaving] = useState(false);
+  const [deleteDelegacionConfirm, setDeleteDelegacionConfirm] = useState<SisPolDelegacion | null>(null);
 
   const visibleAvailableModules = useMemo(
     () => AVAILABLE_MODULES.filter(m => !m.superuserOnly || currentUser.rol === 'superusuario'),
@@ -256,6 +297,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanDelete(ro ? false : Boolean(foundRole.canDelete));
       setCanExport(foundRole.canExport !== false);
       setCanResetCounters(ro ? false : Boolean(foundRole.canResetCounters));
+      setCanChangeUserPasswords(ro ? false : Boolean(foundRole.canChangeUserPasswords));
+      setCanManageUser2FA(ro ? false : Boolean(foundRole.canManageUser2FA));
       setAllowedModules([...foundRole.allowedModules]);
       setCanAdminModules(ro ? false : Boolean(foundRole.canAdminModules));
       if (foundRole.allDelegacionesAccess) {
@@ -273,6 +316,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanDelete(true);
       setCanExport(true);
       setCanResetCounters(true);
+      setCanChangeUserPasswords(true);
+      setCanManageUser2FA(true);
       setAllowedModules(AVAILABLE_MODULES.map(m => m.id));
       setAllowedDelegacionIds(delegaciones.map(d => d.id!));
       setCanAdminModules(true);
@@ -283,6 +328,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanDelete(true);
       setCanExport(true);
       setCanResetCounters(true);
+      setCanChangeUserPasswords(false);
+      setCanManageUser2FA(false);
       setAllowedModules(AVAILABLE_MODULES.filter(m => !m.superuserOnly && m.id !== 'modulos').map(m => m.id));
       setAllowedDelegacionIds([delegacionId]);
       setCanAdminModules(true);
@@ -293,6 +340,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanDelete(false);
       setCanExport(true);
       setCanResetCounters(false);
+      setCanChangeUserPasswords(false);
+      setCanManageUser2FA(false);
       setAllowedModules(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
       setAllowedDelegacionIds([delegacionId]);
       setCanAdminModules(false);
@@ -303,6 +352,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanDelete(false);
       setCanExport(true);
       setCanResetCounters(false);
+      setCanChangeUserPasswords(false);
+      setCanManageUser2FA(false);
       setAllowedModules(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
       setAllowedDelegacionIds([delegacionId]);
       setCanAdminModules(false);
@@ -313,6 +364,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanDelete(false);
       setCanExport(true);
       setCanResetCounters(false);
+      setCanChangeUserPasswords(false);
+      setCanManageUser2FA(false);
       setAllowedModules(['dashboard', 'tareas', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
       setAllowedDelegacionIds(delegaciones.map(d => d.id!));
       setCanAdminModules(false);
@@ -323,6 +376,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanDelete(false);
       setCanExport(true);
       setCanResetCounters(true);
+      setCanChangeUserPasswords(false);
+      setCanManageUser2FA(false);
       setAllowedModules(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
       setAllowedDelegacionIds([delegacionId]);
       setCanAdminModules(false);
@@ -333,6 +388,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanDelete(false);
       setCanExport(true);
       setCanResetCounters(false);
+      setCanChangeUserPasswords(false);
+      setCanManageUser2FA(false);
       setAllowedModules(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
       setAllowedDelegacionIds([delegacionId]);
       setCanAdminModules(false);
@@ -357,6 +414,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     setCanDelete(false);
     setCanExport(true);
     setCanResetCounters(false);
+    setCanChangeUserPasswords(false);
+    setCanManageUser2FA(false);
     setCanAdminModules(false);
     setAllowedDelegacionIds([initialDel]);
     setAllowedModules([
@@ -393,6 +452,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     setCanDelete(isSuper ? true : (isRo ? false : Boolean(u.canDelete)));
     setCanExport(isSuper ? true : u.canExport !== false);
     setCanResetCounters(isSuper ? true : (isRo ? false : Boolean(u.canResetCounters)));
+    setCanChangeUserPasswords(isSuper ? true : (isRo ? false : Boolean(u.canChangeUserPasswords)));
+    setCanManageUser2FA(isSuper ? true : (isRo ? false : Boolean(u.canManageUser2FA)));
     setCanAdminModules(isSuper ? true : (isRo ? false : Boolean(u.canAdminModules)));
     setAllowedDelegacionIds(u.allowedDelegacionIds || [u.delegacionId]);
     setAllowedModules(u.allowedModules || visibleAvailableModules.map(m => m.id));
@@ -422,13 +483,14 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       return;
     }
 
-    const cleanPass = password.trim();
-    if (!editingUser && !cleanPass) {
-      setUserError('Debe asignar una contraseña inicial para el nuevo usuario.');
+    const isSuper = rol === 'superusuario';
+    const cleanPass = isSuper ? password.trim() : '';
+    if (isSuper && !editingUser && !cleanPass) {
+      setUserError('Debe asignar una contraseña inicial para el Superusuario.');
       return;
     }
 
-    if (cleanPass && (cleanPass.length < 8 || !/[A-Za-z]/.test(cleanPass) || !/\d/.test(cleanPass))) {
+    if (isSuper && cleanPass && (cleanPass.length < 8 || !/[A-Za-z]/.test(cleanPass) || !/\d/.test(cleanPass))) {
       setUserError('La contraseña debe tener al menos 8 caracteres e incluir letras y números.');
       return;
     }
@@ -436,7 +498,6 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     try {
       const finalAllowedDelegaciones = Array.from(new Set([...allowedDelegacionIds, delegacionId]));
 
-      const isSuper = rol === 'superusuario';
       const effectiveReadOnly = isSuper ? false : readOnly;
       const sanitizedModules = isSuper
         ? allowedModules
@@ -446,7 +507,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
         nombreApellido: nombreApellido.trim(),
         email: email.trim(),
         username: username.trim(),
-        ...(cleanPass ? { password: cleanPass } : {}),
+        ...(isSuper && cleanPass ? { password: cleanPass } : {}),
         rol,
         delegacionId,
         readOnly: effectiveReadOnly,
@@ -455,6 +516,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
         canDelete: isSuper ? true : (effectiveReadOnly ? false : canDelete),
         canExport: isSuper ? true : canExport,
         canResetCounters: isSuper ? true : (effectiveReadOnly ? false : canResetCounters),
+        canChangeUserPasswords: isSuper ? true : (effectiveReadOnly ? false : canChangeUserPasswords),
+        canManageUser2FA: isSuper ? true : (effectiveReadOnly ? false : canManageUser2FA),
         allowedModules: sanitizedModules,
         allowedDelegacionIds: isSuper ? delegaciones.map(d => d.id!) : finalAllowedDelegaciones,
         canAdminModules: isSuper ? true : (effectiveReadOnly ? false : canAdminModules)
@@ -520,6 +583,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     setRoleCanDelete(false);
     setRoleCanExport(true);
     setRoleCanResetCounters(false);
+    setRoleCanChangeUserPasswords(false);
+    setRoleCanManageUser2FA(false);
     setRoleAllDelegaciones(false);
     setRoleCanAdminModules(false);
     setRoleAllowedModules([
@@ -546,6 +611,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     setRoleCanDelete(isSuper ? true : (isRo ? false : Boolean(r.canDelete)));
     setRoleCanExport(isSuper ? true : r.canExport !== false);
     setRoleCanResetCounters(isSuper ? true : (isRo ? false : Boolean(r.canResetCounters)));
+    setRoleCanChangeUserPasswords(isSuper ? true : (isRo ? false : Boolean(r.canChangeUserPasswords)));
+    setRoleCanManageUser2FA(isSuper ? true : (isRo ? false : Boolean(r.canManageUser2FA)));
     setRoleAllDelegaciones(!!r.allDelegacionesAccess);
     setRoleCanAdminModules(isSuper ? true : (isRo ? false : !!r.canAdminModules));
     setRoleAllowedModules(r.allowedModules || []);
@@ -594,6 +661,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
         canDelete: isSuperRole ? true : (ro ? false : roleCanDelete),
         canExport: isSuperRole ? true : roleCanExport,
         canResetCounters: isSuperRole ? true : (ro ? false : roleCanResetCounters),
+        canChangeUserPasswords: isSuperRole ? true : (ro ? false : roleCanChangeUserPasswords),
+        canManageUser2FA: isSuperRole ? true : (ro ? false : roleCanManageUser2FA),
         allDelegacionesAccess: isSuperRole ? true : roleAllDelegaciones,
         canAdminModules: isSuperRole ? true : (ro ? false : roleCanAdminModules),
         allowedModules: isSuperRole ? roleAllowedModules : roleAllowedModules.filter(m => m !== 'auditoria'),
@@ -659,7 +728,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
         </div>
 
         {/* Tab Selector & Main Action */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold">
             <button
               onClick={() => setActiveTab('users')}
@@ -683,9 +752,22 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
               <Shield className="w-3.5 h-3.5" />
               <span>Roles & Permisos ({roles.length})</span>
             </button>
+            {perms.isSuperuser && (
+              <button
+                onClick={() => setActiveTab('delegaciones')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors ${
+                  activeTab === 'delegaciones'
+                    ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>Delegaciones ({delegaciones.length})</span>
+              </button>
+            )}
           </div>
 
-          {perms.canCreate && (activeTab === 'users' ? (
+          {activeTab === 'users' && perms.canCreate && (
             <button
               onClick={openCreateUserModal}
               className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow-md transition-all active:scale-95"
@@ -693,7 +775,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
               <Plus className="w-4 h-4" />
               <span>+ Nuevo Usuario</span>
             </button>
-          ) : (
+          )}
+          {activeTab === 'roles' && perms.canCreate && (
             <button
               onClick={openCreateRoleModal}
               className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl shadow-md transition-all active:scale-95"
@@ -701,7 +784,23 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
               <Plus className="w-4 h-4" />
               <span>+ Nuevo Rol Personalizado</span>
             </button>
-          ))}
+          )}
+          {activeTab === 'delegaciones' && perms.isSuperuser && (
+            <button
+              onClick={() => {
+                setEditingDelegacion(null);
+                setDelCodigo('');
+                setDelNombre('');
+                setDelCiudad('');
+                setDelError(null);
+                setIsDelegacionModalOpen(true);
+              }}
+              className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl shadow-md transition-all active:scale-95"
+            >
+              <Plus className="w-4 h-4" />
+              <span>+ Nueva Delegación</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -865,6 +964,9 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                     const uCanEdit = isSuper || (!isRo && u.canEdit !== false);
                     const uCanDelete = isSuper || (!isRo && Boolean(u.canDelete));
                     const uCanReset = isSuper || (!isRo && Boolean(u.canResetCounters));
+                    const uCanChangePw = isSuper || (!isRo && Boolean(u.canChangeUserPasswords));
+                    const uCanManage2FA = isSuper || (!isRo && Boolean(u.canManageUser2FA));
+                    const actorCanTarget = isSuper ? perms.isSuperuser : true;
 
                     return (
                       <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
@@ -882,8 +984,16 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                           </div>
                         </td>
                         <td className="p-3.5">
-                          <div className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-200">{u.username}</div>
-                          <div className="text-[11px] text-slate-400">{u.email}</div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-200">{u.username}</span>
+                            {u.totpEnabled && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                                <Smartphone className="w-2.5 h-2.5" />
+                                <span>2FA</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400 break-all">{u.email}</div>
                         </td>
                         <td className="p-3.5">
                           <span
@@ -903,7 +1013,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                         </td>
                         <td className="p-3.5">
                           <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
-                            <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                            <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                             <span>{userDel?.ciudad || 'Delegación'} ({userDel?.codigo})</span>
                           </div>
                           <span className="text-[10px] text-slate-400">{userDel?.nombre}</span>
@@ -915,7 +1025,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                               <span>Solo Lectura</span>
                             </span>
                           ) : (
-                            <div className="flex flex-wrap gap-1 max-w-[190px]">
+                            <div className="flex flex-wrap gap-1 max-w-[210px]">
                               <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${uCanCreate ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 line-through'}`}>
                                 Carga
                               </span>
@@ -928,6 +1038,16 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                               {uCanReset && (
                                 <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
                                   Reset
+                                </span>
+                              )}
+                              {uCanChangePw && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
+                                  Claves
+                                </span>
+                              )}
+                              {uCanManage2FA && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300">
+                                  2FA
                                 </span>
                               )}
                             </div>
@@ -962,6 +1082,64 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                           )}
                         </td>
                         <td className="p-3.5 text-right space-x-1 whitespace-nowrap">
+                          {isSuper && perms.isSuperuser && u.id && (
+                            <button
+                              onClick={() => {
+                                setChangePwTarget({ id: u.id!, username: u.username, nombreApellido: u.nombreApellido });
+                                setChangePwNew('');
+                                setChangePwConfirmNew('');
+                                setChangePwActorPass('');
+                                setChangePwShowPass(false);
+                                setChangePwError(null);
+                              }}
+                              className="p-1.5 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/60 rounded-lg transition-colors"
+                              title="Cambiar contraseña de Superusuario"
+                            >
+                              <Key className="w-4 h-4" />
+                            </button>
+                          )}
+                          {actorCanTarget && (perms.isSuperuser || perms.canManageUser2FA) && u.id && (
+                            u.totpEnabled ? (
+                              <button
+                                onClick={() => {
+                                  setReset2faTarget({ id: u.id!, username: u.username });
+                                  setReset2faPassword('');
+                                  setReset2faError(null);
+                                }}
+                                className="p-1.5 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 rounded-lg transition-colors"
+                                title="2FA Activo — Clic para desactivar / restablecer Google Authenticator"
+                              >
+                                <Smartphone className="w-4 h-4" />
+                              </button>
+                            ) : (
+                              <button
+                                onClick={async () => {
+                                  setSetup2faTarget({ id: u.id!, username: u.username, nombreApellido: u.nombreApellido });
+                                  setSetup2faQr('');
+                                  setSetup2faSecret('');
+                                  setSetup2faCode('');
+                                  setSetup2faActorPass('');
+                                  setSetup2faBackupCodes(null);
+                                  setSetup2faError(null);
+                                  setCopiedSecret(false);
+                                  setSetup2faLoading(true);
+                                  try {
+                                    const data = await sgpManager.adminSetupUserTwoFactor(u.id!);
+                                    setSetup2faQr(data.qrDataUrl);
+                                    setSetup2faSecret(data.manualSecret);
+                                  } catch (err: any) {
+                                    setSetup2faError(err?.message || 'No se pudo generar el código QR 2FA.');
+                                  } finally {
+                                    setSetup2faLoading(false);
+                                  }
+                                }}
+                                className="p-1.5 text-teal-600 hover:bg-teal-50 dark:hover:bg-teal-950/60 rounded-lg transition-colors"
+                                title="Activar Google Authenticator (2FA) para este usuario"
+                              >
+                                <Smartphone className="w-4 h-4" />
+                              </button>
+                            )
+                          )}
                           {perms.canEdit && (
                             <button
                               onClick={() => openEditUserModal(u)}
@@ -1168,6 +1346,16 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                               Reset
                             </span>
                           )}
+                          {!r.readOnly && r.canChangeUserPasswords && (
+                            <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
+                              Claves
+                            </span>
+                          )}
+                          {!r.readOnly && r.canManageUser2FA && (
+                            <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300">
+                              2FA
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center justify-between">
@@ -1216,6 +1404,104 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
               <p className="text-xs text-slate-500 mt-1">Prueba ajustar o limpiar los criterios de búsqueda</p>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ======================= TAB 3: DELEGACIONES (SUPERUSUARIO) ======================= */}
+      {activeTab === 'delegaciones' && perms.isSuperuser && (
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchDelegacion}
+                onChange={(e) => setSearchDelegacion(e.target.value)}
+                placeholder="Buscar delegación por código, nombre o ciudad..."
+                className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/50 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              />
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Cada nueva delegación inicializa automáticamente sus series de Numerario y Membrete institucional.
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {delegaciones
+              .filter((d) => {
+                if (!searchDelegacion.trim()) return true;
+                const q = searchDelegacion.toLowerCase();
+                return (
+                  d.codigo.toLowerCase().includes(q) ||
+                  d.nombre.toLowerCase().includes(q) ||
+                  d.ciudad.toLowerCase().includes(q)
+                );
+              })
+              .map((d) => {
+                const assignedUsersCount = users.filter((u) => u.delegacionId === d.id).length;
+                return (
+                  <div
+                    key={d.id}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex flex-col justify-between gap-4 hover:border-emerald-400 dark:hover:border-emerald-700 transition-all"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0">
+                          <Building2 className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="inline-block px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                            {d.codigo}
+                          </span>
+                          <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-1 leading-snug">
+                            {d.nombre}
+                          </h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            Localidad: <strong className="text-slate-700 dark:text-slate-300">{d.ciudad}</strong>
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDelegacion(d);
+                            setDelCodigo(d.codigo);
+                            setDelNombre(d.nombre);
+                            setDelCiudad(d.ciudad);
+                            setDelError(null);
+                            setIsDelegacionModalOpen(true);
+                          }}
+                          className="p-1.5 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded-lg transition-colors"
+                          title="Editar Delegación"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                        {d.id !== 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteDelegacionConfirm(d)}
+                            className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg transition-colors"
+                            title="Eliminar Delegación"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
+                      <span>ID Sede #{d.id}</span>
+                      <span>
+                        <strong className="text-slate-800 dark:text-slate-200">{assignedUsersCount}</strong>{' '}
+                        {assignedUsersCount === 1 ? 'usuario asignado' : 'usuarios asignados'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
         </div>
       )}
 
@@ -1294,31 +1580,39 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {editingUser ? 'Nueva Contraseña (opcional)' : 'Contraseña *'}
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required={!editingUser}
-                      autoComplete="new-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={editingUser ? 'Dejar vacío para mantener la actual' : 'Mín. 8 caracteres (letras y números)'}
-                      className="w-full px-3 py-2 pr-9 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 font-mono"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                      title={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  <span className="text-[10px] text-slate-400 mt-0.5 block">
-                    Política de seguridad: mínimo 8 caracteres con al menos una letra y un número.
-                  </span>
+                  {rol === 'superusuario' ? (
+                    <>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        {editingUser ? 'Nueva Contraseña Superusuario (opcional)' : 'Contraseña Superusuario *'}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required={!editingUser}
+                          autoComplete="new-password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder={editingUser ? 'Dejar vacío para mantener la actual' : 'Mín. 8 caracteres (letras y números)'}
+                          className="w-full px-3 py-2 pr-9 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                          title={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      <span className="text-[10px] text-slate-400 mt-0.5 block">
+                        Política de seguridad: mínimo 8 caracteres con al menos una letra y un número.
+                      </span>
+                    </>
+                  ) : (
+                    <div className="p-2.5 bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] text-slate-600 dark:text-slate-300">
+                      <strong className="text-slate-800 dark:text-white">Acceso sin contraseña:</strong> Este rol ingresa únicamente con su nombre de usuario (y 2FA si se habilita).
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -1404,6 +1698,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                           setCanEdit(false);
                           setCanDelete(false);
                           setCanResetCounters(false);
+                          setCanChangeUserPasswords(false);
+                          setCanManageUser2FA(false);
                           setCanAdminModules(false);
                         } else {
                           setCanCreate(true);
@@ -1496,6 +1792,46 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                         if (e.target.checked) setReadOnly(false);
                       }}
                       className="w-4 h-4 rounded text-rose-600"
+                    />
+                  </label>
+
+                  <label className={`flex items-center justify-between p-2.5 rounded-xl border ${(rol !== 'superusuario' && readOnly) || (!perms.isSuperuser && !perms.canChangeUserPasswords) ? 'opacity-60' : ''} bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 cursor-pointer`}>
+                    <div>
+                      <span className="text-xs font-bold text-slate-900 dark:text-white block">Cambiar Contraseñas de Otros</span>
+                      <span className="text-[10px] text-slate-500">Restablecer claves de otros usuarios</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={rol === 'superusuario' || (!readOnly && canChangeUserPasswords)}
+                      disabled={rol === 'superusuario' || (!perms.isSuperuser && !perms.canChangeUserPasswords)}
+                      onChange={(e) => {
+                        setCanChangeUserPasswords(e.target.checked);
+                        if (e.target.checked) {
+                          setReadOnly(false);
+                          setAllowedModules((prev) => (prev.includes('usuarios') ? prev : [...prev, 'usuarios']));
+                        }
+                      }}
+                      className="w-4 h-4 rounded text-amber-600"
+                    />
+                  </label>
+
+                  <label className={`flex items-center justify-between p-2.5 rounded-xl border ${(rol !== 'superusuario' && readOnly) || (!perms.isSuperuser && !perms.canManageUser2FA) ? 'opacity-60' : ''} bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 cursor-pointer`}>
+                    <div>
+                      <span className="text-xs font-bold text-slate-900 dark:text-white block">Activar / Desactivar 2FA de Otros</span>
+                      <span className="text-[10px] text-slate-500">Gestionar Google Authenticator ajeno</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={rol === 'superusuario' || (!readOnly && canManageUser2FA)}
+                      disabled={rol === 'superusuario' || (!perms.isSuperuser && !perms.canManageUser2FA)}
+                      onChange={(e) => {
+                        setCanManageUser2FA(e.target.checked);
+                        if (e.target.checked) {
+                          setReadOnly(false);
+                          setAllowedModules((prev) => (prev.includes('usuarios') ? prev : [...prev, 'usuarios']));
+                        }
+                      }}
+                      className="w-4 h-4 rounded text-teal-600"
                     />
                   </label>
                 </div>
@@ -1705,6 +2041,8 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                           setRoleCanEdit(false);
                           setRoleCanDelete(false);
                           setRoleCanResetCounters(false);
+                          setRoleCanChangeUserPasswords(false);
+                          setRoleCanManageUser2FA(false);
                           setRoleCanAdminModules(false);
                         } else {
                           setRoleCanCreate(true);
@@ -1796,6 +2134,46 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                         if (e.target.checked) setRoleReadOnly(false);
                       }}
                       className="w-4 h-4 rounded text-rose-600"
+                    />
+                  </label>
+
+                  <label className={`flex items-center justify-between p-2.5 rounded-xl border ${roleReadOnly || (!perms.isSuperuser && !perms.canChangeUserPasswords) ? 'opacity-60' : ''} bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 cursor-pointer`}>
+                    <div>
+                      <span className="text-xs font-bold text-slate-900 dark:text-white block">Cambiar Contraseñas de Otros</span>
+                      <span className="text-[10px] text-slate-500">Restablecer claves de otros usuarios</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={!roleReadOnly && roleCanChangeUserPasswords}
+                      disabled={roleNombre === 'superusuario' || (!perms.isSuperuser && !perms.canChangeUserPasswords)}
+                      onChange={(e) => {
+                        setRoleCanChangeUserPasswords(e.target.checked);
+                        if (e.target.checked) {
+                          setRoleReadOnly(false);
+                          setRoleAllowedModules((prev) => (prev.includes('usuarios') ? prev : [...prev, 'usuarios']));
+                        }
+                      }}
+                      className="w-4 h-4 rounded text-amber-600"
+                    />
+                  </label>
+
+                  <label className={`flex items-center justify-between p-2.5 rounded-xl border ${roleReadOnly || (!perms.isSuperuser && !perms.canManageUser2FA) ? 'opacity-60' : ''} bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 cursor-pointer`}>
+                    <div>
+                      <span className="text-xs font-bold text-slate-900 dark:text-white block">Activar / Desactivar 2FA de Otros</span>
+                      <span className="text-[10px] text-slate-500">Gestionar Google Authenticator ajeno</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={!roleReadOnly && roleCanManageUser2FA}
+                      disabled={roleNombre === 'superusuario' || (!perms.isSuperuser && !perms.canManageUser2FA)}
+                      onChange={(e) => {
+                        setRoleCanManageUser2FA(e.target.checked);
+                        if (e.target.checked) {
+                          setRoleReadOnly(false);
+                          setRoleAllowedModules((prev) => (prev.includes('usuarios') ? prev : [...prev, 'usuarios']));
+                        }
+                      }}
+                      className="w-4 h-4 rounded text-teal-600"
                     />
                   </label>
                 </div>
@@ -1937,6 +2315,569 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
         title="Confirmar Eliminación de Rol"
         message={`¿Confirma que desea eliminar el rol "${deleteRoleConfirm?.nombre || ''}"? Los usuarios asignados a este rol deberán ser reasignados.`}
         confirmText="Eliminar Rol"
+        danger={true}
+      />
+
+      {reset2faTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setReset2faError(null);
+              if (perms.isSuperuser && !reset2faPassword.trim()) {
+                setReset2faError('Ingrese su contraseña actual para confirmar.');
+                return;
+              }
+              setReset2faLoading(true);
+              try {
+                await sgpManager.adminDisableUserTwoFactor(
+                  reset2faTarget.id,
+                  perms.isSuperuser ? reset2faPassword : ''
+                );
+                setActionFeedback({
+                  success: true,
+                  message: `Google Authenticator (2FA) y dispositivos de confianza de "${reset2faTarget.username}" desactivados.`
+                });
+                setReset2faTarget(null);
+                await loadData();
+                onRefresh();
+              } catch (err: any) {
+                setReset2faError(err?.message || 'No se pudo desactivar el 2FA.');
+              } finally {
+                setReset2faLoading(false);
+              }
+            }}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-5 h-5 text-amber-500" />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Desactivar / Restablecer 2FA de @{reset2faTarget.username}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReset2faTarget(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Esta acción desactivará Google Authenticator y eliminará los dispositivos de confianza de este usuario. Luego podrá volver a activarlo si lo desea.
+            </p>
+            {reset2faError && (
+              <div className="flex items-center gap-2 p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/50 rounded-xl text-red-600 dark:text-red-300 text-xs">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{reset2faError}</span>
+              </div>
+            )}
+            {perms.isSuperuser && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Su Contraseña Actual (Superusuario)
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  value={reset2faPassword}
+                  onChange={(e) => setReset2faPassword(e.target.value)}
+                  placeholder="Confirme su contraseña actual"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs"
+                />
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setReset2faTarget(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={reset2faLoading}
+                className="px-4 py-2 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-xl disabled:opacity-50"
+              >
+                {reset2faLoading ? 'Desactivando...' : 'Desactivar 2FA'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ======================= MODAL: DELEGATED PASSWORD CHANGE ======================= */}
+      {changePwTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setChangePwError(null);
+              if (changePwNew !== changePwConfirmNew) {
+                setChangePwError('La nueva contraseña y su confirmación no coinciden.');
+                return;
+              }
+              if (changePwNew.length < 8 || !/[A-Za-z]/.test(changePwNew) || !/\d/.test(changePwNew)) {
+                setChangePwError('La nueva contraseña debe tener al menos 8 caracteres con letras y números.');
+                return;
+              }
+              if (!changePwActorPass.trim()) {
+                setChangePwError('Debe ingresar su propia contraseña actual para autorizar el cambio.');
+                return;
+              }
+              setChangePwLoading(true);
+              try {
+                await sgpManager.adminChangeUserPassword(changePwTarget.id, changePwNew, changePwActorPass);
+                setActionFeedback({
+                  success: true,
+                  message: `Contraseña de "${changePwTarget.username}" actualizada correctamente.`
+                });
+                setChangePwTarget(null);
+                await loadData();
+                onRefresh();
+              } catch (err: any) {
+                setChangePwError(err?.message || 'No se pudo cambiar la contraseña.');
+              } finally {
+                setChangePwLoading(false);
+              }
+            }}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Key className="w-5 h-5 text-amber-500" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Cambiar Contraseña de @{changePwTarget.username}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">{changePwTarget.nombreApellido}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChangePwTarget(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {changePwError && (
+              <div className="flex items-center gap-2 p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/50 rounded-xl text-red-600 dark:text-red-300 text-xs">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{changePwError}</span>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Nueva Contraseña del Usuario *
+                </label>
+                <div className="relative">
+                  <input
+                    type={changePwShowPass ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    value={changePwNew}
+                    onChange={(e) => setChangePwNew(e.target.value)}
+                    placeholder="Mín. 8 caracteres (letras y números)"
+                    className="w-full px-3 py-2 pr-9 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setChangePwShowPass((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    {changePwShowPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Repetir Nueva Contraseña *
+                </label>
+                <input
+                  type={changePwShowPass ? 'text' : 'password'}
+                  required
+                  autoComplete="new-password"
+                  value={changePwConfirmNew}
+                  onChange={(e) => setChangePwConfirmNew(e.target.value)}
+                  placeholder="Repita la nueva contraseña"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Su Contraseña Actual (Confirmación de Seguridad) *
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={changePwActorPass}
+                  onChange={(e) => setChangePwActorPass(e.target.value)}
+                  placeholder="Ingrese su propia contraseña actual"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setChangePwTarget(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={changePwLoading}
+                className="px-4 py-2 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-xl disabled:opacity-50"
+              >
+                {changePwLoading ? 'Actualizando...' : 'Actualizar Contraseña'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ======================= MODAL: DELEGATED 2FA ACTIVATION ======================= */}
+      {setup2faTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 my-8 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-5 h-5 text-teal-500" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Activar Google Authenticator (2FA)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Para @{setup2faTarget.username} ({setup2faTarget.nombreApellido})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSetup2faTarget(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {setup2faError && (
+              <div className="flex items-center gap-2 p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/50 rounded-xl text-red-600 dark:text-red-300 text-xs">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{setup2faError}</span>
+              </div>
+            )}
+
+            {setup2faBackupCodes ? (
+              <div className="space-y-4">
+                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs text-emerald-800 dark:text-emerald-300 font-medium">
+                  Google Authenticator activado exitosamente para @{setup2faTarget.username}. Entregue estos códigos de respaldo de un solo uso al funcionario:
+                </div>
+                <div className="grid grid-cols-2 gap-2 p-3 bg-slate-100 dark:bg-slate-800 rounded-xl font-mono text-xs text-center">
+                  {setup2faBackupCodes.map((c) => (
+                    <div key={c} className="px-2 py-1.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700 font-bold">
+                      {c}
+                    </div>
+                  ))}
+                </div>
+                <div className="flex justify-end pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setSetup2faTarget(null)}
+                    className="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl"
+                  >
+                    Finalizar
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSetup2faError(null);
+                  if (!setup2faCode.trim() || (perms.isSuperuser && !setup2faActorPass.trim())) {
+                    setSetup2faError(
+                      perms.isSuperuser
+                        ? 'Ingrese el código de 6 dígitos de Google Authenticator y su contraseña actual.'
+                        : 'Ingrese el código de 6 dígitos de Google Authenticator.'
+                    );
+                    return;
+                  }
+                  setSetup2faLoading(true);
+                  try {
+                    const res = await sgpManager.adminEnableUserTwoFactor(
+                      setup2faTarget.id,
+                      perms.isSuperuser ? setup2faActorPass : '',
+                      setup2faCode
+                    );
+                    setSetup2faBackupCodes(res.backupCodes);
+                    setActionFeedback({
+                      success: true,
+                      message: `Google Authenticator (2FA) activado para "${setup2faTarget.username}".`
+                    });
+                    await loadData();
+                    onRefresh();
+                  } catch (err: any) {
+                    setSetup2faError(err?.message || 'No se pudo activar el 2FA.');
+                  } finally {
+                    setSetup2faLoading(false);
+                  }
+                }}
+                className="space-y-4"
+              >
+                {setup2faQr ? (
+                  <div className="flex flex-col items-center gap-2 p-3 bg-slate-50 dark:bg-slate-800/70 rounded-2xl border border-slate-200 dark:border-slate-700">
+                    <img
+                      src={setup2faQr}
+                      alt="Código QR 2FA"
+                      className="w-44 h-44 rounded-xl bg-white p-2 border border-slate-200"
+                    />
+                    <div className="text-[11px] text-slate-500 text-center">
+                      Escanee este QR con Google Authenticator en el teléfono del funcionario o ingrese la clave manual:
+                    </div>
+                    <div className="flex items-center gap-2 bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 max-w-full">
+                      <code className="text-[11px] font-mono font-bold text-slate-800 dark:text-slate-200 break-all">
+                        {setup2faSecret}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(setup2faSecret).then(() => setCopiedSecret(true)).catch(() => {});
+                        }}
+                        className="text-[10px] font-bold text-teal-600 hover:underline shrink-0"
+                      >
+                        {copiedSecret ? 'Copiado' : 'Copiar'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="py-8 text-center text-xs text-slate-500">
+                    {setup2faLoading ? 'Generando código QR seguro...' : 'No se pudo cargar el código QR.'}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Código de 6 dígitos (Google Authenticator) *
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    maxLength={8}
+                    value={setup2faCode}
+                    onChange={(e) => setSetup2faCode(e.target.value)}
+                    placeholder="000000"
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono text-center tracking-widest"
+                  />
+                </div>
+
+                {perms.isSuperuser && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Su Contraseña Actual (Confirmación) *
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={setup2faActorPass}
+                      onChange={(e) => setSetup2faActorPass(e.target.value)}
+                      placeholder="Confirme con su contraseña actual"
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs"
+                    />
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setSetup2faTarget(null)}
+                    className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={setup2faLoading || !setup2faQr}
+                    className="px-4 py-2 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white rounded-xl disabled:opacity-50"
+                  >
+                    {setup2faLoading ? 'Activando...' : 'Verificar y Activar 2FA'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================= MODAL: CREATE / EDIT DELEGACION ======================= */}
+      {isDelegacionModalOpen && perms.isSuperuser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setDelError(null);
+              if (!delCodigo.trim() || !delNombre.trim() || !delCiudad.trim()) {
+                setDelError('Código, Nombre Oficial y Localidad/Ciudad son obligatorios.');
+                return;
+              }
+              setDelSaving(true);
+              try {
+                if (editingDelegacion?.id) {
+                  await sgpManager.updateDelegacion(editingDelegacion.id, {
+                    codigo: delCodigo.trim().toUpperCase(),
+                    nombre: delNombre.trim(),
+                    ciudad: delCiudad.trim()
+                  });
+                  setActionFeedback({
+                    success: true,
+                    message: `Delegación "${delNombre.trim()}" actualizada correctamente.`
+                  });
+                } else {
+                  await sgpManager.addDelegacion({
+                    codigo: delCodigo.trim().toUpperCase(),
+                    nombre: delNombre.trim(),
+                    ciudad: delCiudad.trim()
+                  });
+                  setActionFeedback({
+                    success: true,
+                    message: `Delegación "${delNombre.trim()}" creada con sus series de numerario y membrete iniciales.`
+                  });
+                }
+                setIsDelegacionModalOpen(false);
+                await loadData();
+                onRefresh();
+              } catch (err: any) {
+                setDelError(err?.message || 'Error al guardar la delegación.');
+              } finally {
+                setDelSaving(false);
+              }
+            }}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-5 h-5 text-emerald-500" />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {editingDelegacion ? 'Editar Delegación' : 'Nueva Delegación / Sede'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDelegacionModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {delError && (
+              <div className="flex items-center gap-2 p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/50 rounded-xl text-red-600 dark:text-red-300 text-xs">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{delError}</span>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Código Identificatorio *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={delCodigo}
+                  onChange={(e) => setDelCodigo(e.target.value.toUpperCase())}
+                  placeholder="ej. DPC-ING"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono uppercase text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Nombre Oficial de la Delegación *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={delNombre}
+                  onChange={(e) => setDelNombre(e.target.value)}
+                  placeholder="ej. Delegación Policía Científica Ingeniero Juárez"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Localidad / Ciudad *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={delCiudad}
+                  onChange={(e) => setDelCiudad(e.target.value)}
+                  placeholder="ej. Ingeniero Juárez"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setIsDelegacionModalOpen(false)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={delSaving}
+                className="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl disabled:opacity-50"
+              >
+                {delSaving ? 'Guardando...' : editingDelegacion ? 'Guardar Cambios' : 'Crear Delegación'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      <ConfirmDialog
+        isOpen={Boolean(deleteDelegacionConfirm)}
+        onClose={() => setDeleteDelegacionConfirm(null)}
+        onConfirm={async () => {
+          if (!deleteDelegacionConfirm?.id) return;
+          try {
+            await sgpManager.deleteDelegacion(deleteDelegacionConfirm.id);
+            setActionFeedback({
+              success: true,
+              message: `Delegación "${deleteDelegacionConfirm.nombre}" eliminada.`
+            });
+            await loadData();
+            onRefresh();
+          } catch (err: any) {
+            setActionFeedback({
+              success: false,
+              message: err?.message || 'No se pudo eliminar la delegación.'
+            });
+          } finally {
+            setDeleteDelegacionConfirm(null);
+          }
+        }}
+        title="Confirmar Eliminación de Delegación"
+        message={`¿Confirma que desea eliminar la delegación "${deleteDelegacionConfirm?.nombre || ''}" (${deleteDelegacionConfirm?.codigo || ''})? Solo podrá eliminarse si no posee usuarios ni registros cargados.`}
+        confirmText="Eliminar Delegación"
         danger={true}
       />
     </div>

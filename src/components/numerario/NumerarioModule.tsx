@@ -793,13 +793,13 @@ export const NumerarioModule: React.FC<NumerarioModuleProps> = ({
           </div>
         </div>
 
-        {/* 20 Continuous Columns Container */}
-        <div className="overflow-x-auto pb-4">
-          <div className="inline-block min-w-full">
+        {/* Responsive Folios Grid (adapts columns automatically on phones/tablets) */}
+        <div className="pb-4 w-full">
+          <div className="w-full">
             {/* Continuous Cells Grid */}
             <div
-              className="grid gap-1"
-              style={{ gridTemplateColumns: `repeat(${numColumns}, minmax(40px, 1fr))` }}
+              className="numerario-grid"
+              style={{ '--num-cols': String(numColumns) } as React.CSSProperties}
             >
               {Array.from({ length: totalLimit }, (_, idx) => {
                 const num = idx + 1;

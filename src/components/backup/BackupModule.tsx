@@ -358,7 +358,7 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
       setClearAllError('Debe escribir exactamente "ELIMINAR TODO" para confirmar el vaciado del sistema.');
       return;
     }
-    if (!clearAllPassword.trim()) {
+    if (perms.isSuperuser && !clearAllPassword.trim()) {
       setClearAllError('Debe ingresar su contraseña actual para autorizar esta operación crítica.');
       return;
     }
@@ -375,8 +375,8 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
         saveAs(blob, `sisdic_copia_seguridad_completa_previa_vaciado_${dateStr}.json`);
       }
 
-      // 2. Validate password server-side & perform wipe on SQLite and IndexedDB
-      await sgpManager.clearAllData(clearOptions, clearAllPassword);
+      // 2. Validate password server-side (when Superusuario) & perform wipe on SQLite and IndexedDB
+      await sgpManager.clearAllData(clearOptions, perms.isSuperuser ? clearAllPassword : '');
 
       setShowClearAllModal(false);
       setClearAllPassword('');
@@ -431,7 +431,7 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
       setPurgeError('Debe escribir exactamente "CONFIRMAR" para ejecutar la depuración.');
       return;
     }
-    if (!purgePassword.trim()) {
+    if (perms.isSuperuser && !purgePassword.trim()) {
       setPurgeError('Debe ingresar su contraseña actual para confirmar la depuración.');
       return;
     }
@@ -448,7 +448,7 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
         saveAs(blob, `resguardo_seguridad_previo_purga_${purgePeriod}_${dateStr}.json`);
       }
 
-      const result = await sgpManager.purgeDataByPeriod(purgeRange, purgeEntities, backupData.delegacionId, purgePassword);
+      const result = await sgpManager.purgeDataByPeriod(purgeRange, purgeEntities, backupData.delegacionId, perms.isSuperuser ? purgePassword : '');
 
       setShowPurgeConfirmModal(false);
       setPurgePassword('');
@@ -566,7 +566,7 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
   const handleExecuteSingleTableClear = async () => {
     if (!canDestructiveReset || !singleTableClearTarget) return;
     setSingleTableClearError(null);
-    if (!singleTableClearPassword.trim()) {
+    if (perms.isSuperuser && !singleTableClearPassword.trim()) {
       setSingleTableClearError('Debe ingresar su contraseña actual para confirmar el vaciado de la tabla.');
       return;
     }
@@ -578,7 +578,7 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          confirmPassword: singleTableClearPassword,
+          confirmPassword: perms.isSuperuser ? singleTableClearPassword : '',
           clearExpedientes: tblId === 'expedientes',
           clearPersonal: tblId === 'personal',
           clearFolios: tblId === 'foliosNumerario',
@@ -959,20 +959,22 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 text-red-500" />
-                    <span>Confirme con su contraseña actual:</span>
-                  </label>
-                  <input
-                    type="password"
-                    autoComplete="current-password"
-                    value={clearAllPassword}
-                    onChange={(e) => setClearAllPassword(e.target.value)}
-                    placeholder="Contraseña de su usuario"
-                    className="w-full px-4 py-2.5 text-sm bg-slate-100 dark:bg-slate-800 border-2 border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:border-red-500 focus:outline-hidden"
-                  />
-                </div>
+                {perms.isSuperuser && (
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-red-500" />
+                      <span>Confirme con su contraseña actual:</span>
+                    </label>
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      value={clearAllPassword}
+                      onChange={(e) => setClearAllPassword(e.target.value)}
+                      placeholder="Contraseña de Superusuario"
+                      className="w-full px-4 py-2.5 text-sm bg-slate-100 dark:bg-slate-800 border-2 border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:border-red-500 focus:outline-hidden"
+                    />
+                  </div>
+                )}
 
                 {clearAllError && (
                   <div className="p-3 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
@@ -991,7 +993,7 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
                   </button>
                   <button
                     onClick={handleExecuteClearAll}
-                    disabled={isClearingAll || clearAllConfirmText.trim().toUpperCase() !== 'ELIMINAR TODO' || !clearAllPassword.trim()}
+                    disabled={isClearingAll || clearAllConfirmText.trim().toUpperCase() !== 'ELIMINAR TODO' || (perms.isSuperuser && !clearAllPassword.trim())}
                     className="px-6 py-2.5 text-xs font-black text-white bg-red-600 hover:bg-red-700 rounded-xl disabled:opacity-40 transition-colors shadow-lg shadow-red-950/40"
                   >
                     {isClearingAll ? 'Verificando...' : 'Vaciar Todo Ahora'}
@@ -1466,20 +1468,22 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 text-rose-500" />
-                    <span>Confirme con su contraseña actual:</span>
-                  </label>
-                  <input
-                    type="password"
-                    autoComplete="current-password"
-                    value={purgePassword}
-                    onChange={(e) => setPurgePassword(e.target.value)}
-                    placeholder="Contraseña de su usuario"
-                    className="w-full px-3 py-2 text-sm bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
-                  />
-                </div>
+                {perms.isSuperuser && (
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-rose-500" />
+                      <span>Confirme con su contraseña actual:</span>
+                    </label>
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      value={purgePassword}
+                      onChange={(e) => setPurgePassword(e.target.value)}
+                      placeholder="Contraseña de Superusuario"
+                      className="w-full px-3 py-2 text-sm bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                    />
+                  </div>
+                )}
 
                 {purgeError && (
                   <div className="p-3 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
@@ -1498,7 +1502,7 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
                   </button>
                   <button
                     onClick={handleExecutePurge}
-                    disabled={isPurging || purgeConfirmationText.trim().toUpperCase() !== 'CONFIRMAR' || !purgePassword.trim()}
+                    disabled={isPurging || purgeConfirmationText.trim().toUpperCase() !== 'CONFIRMAR' || (perms.isSuperuser && !purgePassword.trim())}
                     className="px-5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl disabled:opacity-40 transition-colors"
                   >
                     {isPurging ? 'Verificando...' : 'Ejecutar Depuración'}
@@ -2063,20 +2067,22 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
               Los datos eliminados de <strong>{singleTableClearTarget.name}</strong> no se podrán recuperar a menos que tenga un respaldo previo.
             </p>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5 text-rose-500" />
-                <span>Ingrese su contraseña actual para autorizar:</span>
-              </label>
-              <input
-                type="password"
-                autoComplete="current-password"
-                value={singleTableClearPassword}
-                onChange={(e) => setSingleTableClearPassword(e.target.value)}
-                placeholder="Contraseña de su usuario"
-                className="w-full px-3 py-2 text-sm bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
-              />
-            </div>
+            {perms.isSuperuser && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-rose-500" />
+                  <span>Ingrese su contraseña actual para autorizar:</span>
+                </label>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={singleTableClearPassword}
+                  onChange={(e) => setSingleTableClearPassword(e.target.value)}
+                  placeholder="Contraseña de Superusuario"
+                  className="w-full px-3 py-2 text-sm bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                />
+              </div>
+            )}
 
             {singleTableClearError && (
               <div className="p-3 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
@@ -2095,7 +2101,7 @@ export const BackupModule: React.FC<BackupModuleProps> = ({ backupData, onRefres
               </button>
               <button
                 onClick={handleExecuteSingleTableClear}
-                disabled={isClearingSingleTable || !singleTableClearPassword.trim()}
+                disabled={isClearingSingleTable || (perms.isSuperuser && !singleTableClearPassword.trim())}
                 className="px-5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl disabled:opacity-40 transition-colors"
               >
                 {isClearingSingleTable ? 'Vaciando...' : 'Vaciar Tabla'}

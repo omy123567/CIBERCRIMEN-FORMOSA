@@ -18,7 +18,9 @@ import {
   Merge,
   Inbox,
   AlertCircle,
-  UserCheck
+  UserCheck,
+  Copy,
+  X
 } from 'lucide-react';
 import { Expediente, DynamicCatalog, Personal, InstitutionalConfig, PersonaInvestigada } from '../../types/sgp';
 import { ExpedienteFormModal } from './ExpedienteFormModal';
@@ -89,6 +91,20 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
 
   // Delete dialog
   const [deleteTargetId, setDeleteTargetId] = useState<number | null>(null);
+
+  // Duplicate Expediente Modal State
+  const [duplicatingExpediente, setDuplicatingExpediente] = useState<Expediente | null>(null);
+  const [dupNroExpediente, setDupNroExpediente] = useState('');
+  const [dupTipoOficio, setDupTipoOficio] = useState('');
+  const [dupCustomTipoOficio, setDupCustomTipoOficio] = useState('');
+  const [dupOficioOrigen, setDupOficioOrigen] = useState('');
+  const [dupError, setDupError] = useState<string | null>(null);
+  const [dupSaving, setDupSaving] = useState(false);
+
+  const oficiosCatalog = useMemo(
+    () => catalogs.filter((c) => c.category === 'Oficio').map((c) => c.value).filter(Boolean),
+    [catalogs]
+  );
 
   // Helper to determine if an expediente has missing/incomplete fields
   const checkIsIncomplete = (exp: Expediente): { isIncomplete: boolean; reason: string } => {
@@ -336,6 +352,104 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
       sgpManager.notify();
       setDeleteTargetId(null);
       onRefresh();
+    }
+  };
+
+  const openDuplicateModal = (exp: Expediente) => {
+    if (!perms.canCreate) return;
+    setDuplicatingExpediente(exp);
+    setDupNroExpediente('');
+    setDupTipoOficio(oficiosCatalog[0] || '__CUSTOM__');
+    setDupCustomTipoOficio('');
+    setDupOficioOrigen('');
+    setDupError(null);
+    setDupSaving(false);
+  };
+
+  const handleConfirmDuplicate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!duplicatingExpediente || !perms.canCreate) return;
+    setDupError(null);
+
+    const source = duplicatingExpediente;
+    let sourceCustom: Record<string, any> = {};
+    try {
+      sourceCustom = source.customFieldsJson ? JSON.parse(source.customFieldsJson) : {};
+    } catch {
+      sourceCustom = {};
+    }
+
+    const newNro = dupNroExpediente.trim();
+    const resolvedTipoOficio =
+      dupTipoOficio === '__CUSTOM__' ? dupCustomTipoOficio.trim() : dupTipoOficio.trim();
+    const newOficio = dupOficioOrigen.trim();
+
+    if (!newNro || !resolvedTipoOficio || !newOficio) {
+      setDupError('Debe completar el nuevo N° de Expediente, el Tipo de Oficio y el N° de Oficio.');
+      return;
+    }
+
+    if (newNro.toLowerCase() === String(source.nroExpediente || '').trim().toLowerCase()) {
+      setDupError('El nuevo N° de Expediente debe ser distinto al del expediente original.');
+      return;
+    }
+
+    if (
+      sourceCustom.oficioOrigen &&
+      newOficio.toLowerCase() === String(sourceCustom.oficioOrigen).trim().toLowerCase()
+    ) {
+      setDupError('El nuevo N° de Oficio debe ser distinto al del expediente original.');
+      return;
+    }
+
+    const alreadyExists = expedientes.some(
+      (item) =>
+        item.delegacionId === source.delegacionId &&
+        String(item.anio) === String(source.anio) &&
+        String(item.nroExpediente || '').trim().toLowerCase() === newNro.toLowerCase()
+    );
+    if (alreadyExists) {
+      setDupError(`Ya existe el expediente N° ${newNro}/${source.anio} en esta delegación.`);
+      return;
+    }
+
+    setDupSaving(true);
+    try {
+      const { id: _omittedId, ...sourceWithoutId } = source;
+      const clonedCustom: Record<string, any> = {
+        ...sourceCustom,
+        oficioOrigen: newOficio
+      };
+      const duplicatedPayload: Omit<Expediente, 'id'> = {
+        ...sourceWithoutId,
+        nroExpediente: newNro,
+        tipoOficio: resolvedTipoOficio,
+        customFieldsJson: JSON.stringify(clonedCustom)
+      };
+
+      const db = (await import('../../db/dexieDb')).db;
+      await db.expedientes.add(duplicatedPayload as Expediente);
+
+      const persons = Array.isArray(clonedCustom.evidencePersons) ? clonedCustom.evidencePersons : [];
+      for (const p of persons) {
+        const fullName = (p.fullName || p.apellidoNombre || '').trim();
+        const dni = (p.dni || '').trim();
+        if (fullName || dni) {
+          await sgpManager.upsertPersona({
+            apellidoNombre: fullName,
+            dni,
+            expedientesVinculados: [`${newNro}/${source.anio}`]
+          });
+        }
+      }
+
+      sgpManager.notify();
+      setDuplicatingExpediente(null);
+      onRefresh();
+    } catch (err: any) {
+      setDupError(err?.message || 'No se pudo duplicar el expediente.');
+    } finally {
+      setDupSaving(false);
     }
   };
 
@@ -952,6 +1066,16 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
                             </button>
                           )}
 
+                          {perms.canCreate && (
+                            <button
+                              onClick={() => openDuplicateModal(exp)}
+                              className="p-1.5 text-slate-600 hover:text-emerald-600 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                              title="Duplicar Expediente (cambiando N° Expte, Tipo y N° de Oficio)"
+                            >
+                              <Copy className="w-4 h-4" />
+                            </button>
+                          )}
+
                           {perms.canEdit && (
                             <button
                               onClick={() => {
@@ -1063,6 +1187,136 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
           filename={pdfPreviewBlob.filename}
           onClose={() => setPdfPreviewBlob(null)}
         />
+      )}
+
+      {/* Duplicar Expediente Modal */}
+      {duplicatingExpediente && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <form
+            onSubmit={handleConfirmDuplicate}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 my-6"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                  <Copy className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Duplicar Expediente
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Origen: N° {duplicatingExpediente.nroExpediente}/{duplicatingExpediente.anio} • {duplicatingExpediente.tipoOficio}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDuplicatingExpediente(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
+              <div className="font-bold text-slate-800 dark:text-slate-200">
+                Datos que se conservarán iguales:
+              </div>
+              <div className="text-slate-600 dark:text-slate-300 line-clamp-2">
+                <strong>Carátula:</strong> {duplicatingExpediente.caratula || 'Sin carátula'}
+              </div>
+              <div className="text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px]">
+                <span><strong>Req.:</strong> {duplicatingExpediente.tipoRequerimiento}</span>
+                <span><strong>Juzgado:</strong> {duplicatingExpediente.juzgado || '-'}</span>
+                <span><strong>Ingreso:</strong> {duplicatingExpediente.fechaIngreso}</span>
+              </div>
+            </div>
+
+            {dupError && (
+              <div className="flex items-center gap-2 p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/50 rounded-xl text-red-600 dark:text-red-300 text-xs">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{dupError}</span>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Nuevo N° de Expediente *
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={dupNroExpediente}
+                  onChange={(e) => setDupNroExpediente(e.target.value)}
+                  placeholder={`Distinto a ${duplicatingExpediente.nroExpediente}`}
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Nuevo Tipo de Oficio *
+                </label>
+                <select
+                  value={dupTipoOficio}
+                  onChange={(e) => setDupTipoOficio(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                >
+                  {oficiosCatalog.map((o, i) => (
+                    <option key={i} value={o}>{o}</option>
+                  ))}
+                  <option value="__CUSTOM__">Otro (especificar manualmente)...</option>
+                </select>
+                {dupTipoOficio === '__CUSTOM__' && (
+                  <input
+                    type="text"
+                    required
+                    value={dupCustomTipoOficio}
+                    onChange={(e) => setDupCustomTipoOficio(e.target.value)}
+                    placeholder="Escriba el nuevo tipo de oficio..."
+                    className="mt-2 w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  />
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Nuevo N° de Oficio *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={dupOficioOrigen}
+                  onChange={(e) => setDupOficioOrigen(e.target.value)}
+                  placeholder="ej. OF-345/26"
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setDuplicatingExpediente(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={dupSaving}
+                className="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{dupSaving ? 'Duplicando...' : 'Duplicar Expediente'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

@@ -361,6 +361,8 @@ export interface CustomRoleDefinition {
   readOnly?: boolean;
   canExport?: boolean;
   canResetCounters?: boolean;
+  canChangeUserPasswords?: boolean;
+  canManageUser2FA?: boolean;
   allowedModules: string[];
   allDelegacionesAccess?: boolean;
   canAdminModules?: boolean;
@@ -382,9 +384,28 @@ export interface SisPolUser {
   readOnly?: boolean;
   canExport?: boolean;
   canResetCounters?: boolean;
+  canChangeUserPasswords?: boolean;
+  canManageUser2FA?: boolean;
   allowedModules?: string[];
   allowedDelegacionIds?: number[];
   canAdminModules?: boolean;
+  totpEnabled?: boolean;
+}
+
+export interface TrustedDeviceInfo {
+  id: number;
+  deviceLabel: string;
+  ipAddress?: string;
+  createdAt: string;
+  lastUsedAt: number;
+  expiresAt: number;
+  isCurrent: boolean;
+}
+
+export interface TwoFactorStatusResponse {
+  totpEnabled: boolean;
+  backupCodesRemaining: number;
+  trustedDevices: TrustedDeviceInfo[];
 }
 
 export type AuditCategory =

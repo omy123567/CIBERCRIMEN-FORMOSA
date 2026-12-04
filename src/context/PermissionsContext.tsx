@@ -10,6 +10,8 @@ export interface ResolvedPermissions {
   canExport: boolean;
   canResetCounters: boolean;
   canAdminModules: boolean;
+  canChangeUserPasswords: boolean;
+  canManageUser2FA: boolean;
 }
 
 export function resolveUserPermissions(user?: SisPolUser | null): ResolvedPermissions {
@@ -22,7 +24,9 @@ export function resolveUserPermissions(user?: SisPolUser | null): ResolvedPermis
       canDelete: false,
       canExport: false,
       canResetCounters: false,
-      canAdminModules: false
+      canAdminModules: false,
+      canChangeUserPasswords: false,
+      canManageUser2FA: false
     };
   }
 
@@ -35,7 +39,9 @@ export function resolveUserPermissions(user?: SisPolUser | null): ResolvedPermis
       canDelete: true,
       canExport: true,
       canResetCounters: true,
-      canAdminModules: true
+      canAdminModules: true,
+      canChangeUserPasswords: true,
+      canManageUser2FA: true
     };
   }
 
@@ -54,7 +60,9 @@ export function resolveUserPermissions(user?: SisPolUser | null): ResolvedPermis
       canDelete: false,
       canExport: user.canExport !== undefined ? Boolean(user.canExport) : true,
       canResetCounters: false,
-      canAdminModules: false
+      canAdminModules: false,
+      canChangeUserPasswords: false,
+      canManageUser2FA: false
     };
   }
 
@@ -72,16 +80,20 @@ export function resolveUserPermissions(user?: SisPolUser | null): ResolvedPermis
       ? Boolean(user.canResetCounters)
       : rolLower === 'administrador' || rolLower === 'jefe de turno';
   const canAdminModules = Boolean(user.canAdminModules);
+  const canChangeUserPasswords = Boolean(user.canChangeUserPasswords);
+  const canManageUser2FA = Boolean(user.canManageUser2FA);
 
   return {
     isSuperuser: false,
-    readOnly: !canCreate && !canEdit && !canDelete,
+    readOnly: !canCreate && !canEdit && !canDelete && !canChangeUserPasswords && !canManageUser2FA,
     canCreate,
     canEdit,
     canDelete,
     canExport,
     canResetCounters,
-    canAdminModules
+    canAdminModules,
+    canChangeUserPasswords,
+    canManageUser2FA
   };
 }
 
@@ -122,6 +134,8 @@ export function usePermissions(): ResolvedPermissions {
     canDelete: false,
     canExport: true,
     canResetCounters: false,
-    canAdminModules: false
+    canAdminModules: false,
+    canChangeUserPasswords: false,
+    canManageUser2FA: false
   };
 }
