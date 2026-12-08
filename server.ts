@@ -196,6 +196,24 @@ function initializeSchema() {
       delegacionId INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS denuncias (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      fecha TEXT NOT NULL,
+      tipoDiligencia TEXT NOT NULL,
+      nroActuacion TEXT NOT NULL,
+      anio TEXT NOT NULL,
+      letras TEXT,
+      caratula TEXT,
+      juzgado TEXT NOT NULL,
+      denuncianteJson TEXT NOT NULL,
+      denunciadosJson TEXT NOT NULL,
+      resumen TEXT,
+      hasPpi INTEGER NOT NULL DEFAULT 0,
+      delegacionId INTEGER NOT NULL,
+      createdAt TEXT,
+      updatedAt TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS dynamic_catalogs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       category TEXT NOT NULL,
@@ -305,6 +323,10 @@ function initializeSchema() {
     CREATE INDEX IF NOT EXISTS idx_reparaciones_fecha ON reparaciones(fecha);
     CREATE INDEX IF NOT EXISTS idx_charlas_fecha ON charlas(fecha);
     CREATE INDEX IF NOT EXISTS idx_personas_fecha ON personas(fechaRegistro);
+    CREATE INDEX IF NOT EXISTS idx_denuncias_del ON denuncias(delegacionId);
+    CREATE INDEX IF NOT EXISTS idx_denuncias_tipo ON denuncias(tipoDiligencia);
+    CREATE INDEX IF NOT EXISTS idx_denuncias_fecha ON denuncias(fecha);
+    CREATE INDEX IF NOT EXISTS idx_denuncias_juzgado ON denuncias(juzgado);
     CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp);
     CREATE INDEX IF NOT EXISTS idx_audit_fechaDia ON audit_logs(fechaDia);
     CREATE INDEX IF NOT EXISTS idx_audit_categoria ON audit_logs(categoria);
@@ -373,7 +395,7 @@ function initializeSchema() {
       readOnly: 1,
       canExport: 1,
       canResetCounters: 0,
-      allowedModules: JSON.stringify(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']),
+      allowedModules: JSON.stringify(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']),
       allDelegacionesAccess: 0,
       canAdminModules: 0,
       isSystem: 1
@@ -387,7 +409,7 @@ function initializeSchema() {
       readOnly: 0,
       canExport: 1,
       canResetCounters: 0,
-      allowedModules: JSON.stringify(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']),
+      allowedModules: JSON.stringify(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']),
       allDelegacionesAccess: 0,
       canAdminModules: 0,
       isSystem: 1
@@ -401,7 +423,7 @@ function initializeSchema() {
       readOnly: 0,
       canExport: 1,
       canResetCounters: 0,
-      allowedModules: JSON.stringify(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']),
+      allowedModules: JSON.stringify(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']),
       allDelegacionesAccess: 0,
       canAdminModules: 0,
       isSystem: 1
@@ -415,7 +437,7 @@ function initializeSchema() {
       readOnly: 0,
       canExport: 1,
       canResetCounters: 0,
-      allowedModules: JSON.stringify(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'charlas']),
+      allowedModules: JSON.stringify(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'charlas']),
       allDelegacionesAccess: 0,
       canAdminModules: 0,
       isSystem: 0
@@ -429,7 +451,7 @@ function initializeSchema() {
       readOnly: 0,
       canExport: 1,
       canResetCounters: 1,
-      allowedModules: JSON.stringify(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']),
+      allowedModules: JSON.stringify(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']),
       allDelegacionesAccess: 0,
       canAdminModules: 0,
       isSystem: 0
@@ -443,7 +465,7 @@ function initializeSchema() {
       readOnly: 1,
       canExport: 1,
       canResetCounters: 0,
-      allowedModules: JSON.stringify(['dashboard', 'tareas', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']),
+      allowedModules: JSON.stringify(['dashboard', 'tareas', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']),
       allDelegacionesAccess: 1,
       canAdminModules: 0,
       isSystem: 0
@@ -457,7 +479,7 @@ function initializeSchema() {
       readOnly: 0,
       canExport: 1,
       canResetCounters: 1,
-      allowedModules: JSON.stringify(['dashboard', 'tareas', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas', 'membrete', 'catalogos', 'respaldos', 'usuarios']),
+      allowedModules: JSON.stringify(['dashboard', 'tareas', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas', 'membrete', 'catalogos', 'respaldos', 'usuarios']),
       allDelegacionesAccess: 0,
       canAdminModules: 1,
       isSystem: 1
@@ -471,7 +493,7 @@ function initializeSchema() {
       readOnly: 0,
       canExport: 1,
       canResetCounters: 1,
-      allowedModules: JSON.stringify(['dashboard', 'tareas', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas', 'membrete', 'catalogos', 'respaldos', 'usuarios', 'modulos', 'auditoria']),
+      allowedModules: JSON.stringify(['dashboard', 'tareas', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas', 'membrete', 'catalogos', 'respaldos', 'usuarios', 'modulos', 'auditoria']),
       allDelegacionesAccess: 1,
       canAdminModules: 1,
       isSystem: 1
@@ -520,7 +542,7 @@ function initializeSchema() {
   const countUsers = db.prepare('SELECT count(*) as count FROM users').get() as { count: number };
   if (countUsers.count === 0) {
     const allModules = [
-      'dashboard', 'expedientes', 'numerario', 'ppi', 'personas',
+      'dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas',
       'personal', 'licencias', 'moviles', 'recargos', 'charlas',
       'membrete', 'catalogos', 'respaldos', 'usuarios', 'modulos'
     ];
@@ -561,7 +583,7 @@ function initializeSchema() {
         rol: 'Operador',
         delegacionId: 1,
         canDelete: false,
-        allowedModules: ['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
+        allowedModules: ['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
         allowedDelegacionIds: [1],
         canAdminModules: false
       },
@@ -624,7 +646,7 @@ function initializeSchema() {
     const adminExists = db.prepare('SELECT id FROM users WHERE username = ?').get('admin');
     if (!adminExists) {
       const allModules = [
-        'dashboard', 'expedientes', 'numerario', 'ppi', 'personas',
+        'dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas',
         'personal', 'licencias', 'moviles', 'recargos', 'charlas',
         'membrete', 'catalogos', 'respaldos', 'usuarios', 'modulos'
       ];
@@ -646,6 +668,44 @@ function initializeSchema() {
     }
   } catch (err) {
     console.warn('[Admin user check]:', err);
+  }
+
+  // One-time idempotent migration to grant 'denuncias' to existing roles & users with 'expedientes' (or admins)
+  try {
+    const migrationDone = db.prepare("SELECT valueJson FROM app_settings WHERE key = 'migrated_denuncias_module_v1'").get();
+    if (!migrationDone) {
+      const rolesRows = db.prepare('SELECT id, nombre, allowedModules FROM custom_roles').all() as { id: number; nombre: string; allowedModules: string }[];
+      const updRoleMods = db.prepare('UPDATE custom_roles SET allowedModules = ? WHERE id = ?');
+      for (const r of rolesRows) {
+        try {
+          const mods = JSON.parse(r.allowedModules || '[]');
+          if (Array.isArray(mods) && !mods.includes('denuncias') && (mods.includes('expedientes') || r.nombre === 'superusuario' || r.nombre === 'Administrador')) {
+            const expIdx = mods.indexOf('expedientes');
+            if (expIdx >= 0) mods.splice(expIdx + 1, 0, 'denuncias');
+            else mods.push('denuncias');
+            updRoleMods.run(JSON.stringify(mods), r.id);
+          }
+        } catch {}
+      }
+
+      const userRows = db.prepare('SELECT id, rol, allowedModules FROM users').all() as { id: number; rol: string; allowedModules: string }[];
+      const updUserMods = db.prepare('UPDATE users SET allowedModules = ? WHERE id = ?');
+      for (const u of userRows) {
+        try {
+          const mods = JSON.parse(u.allowedModules || '[]');
+          if (Array.isArray(mods) && !mods.includes('denuncias') && (mods.includes('expedientes') || u.rol === 'superusuario' || u.rol === 'Administrador')) {
+            const expIdx = mods.indexOf('expedientes');
+            if (expIdx >= 0) mods.splice(expIdx + 1, 0, 'denuncias');
+            else mods.push('denuncias');
+            updUserMods.run(JSON.stringify(mods), u.id);
+          }
+        } catch {}
+      }
+
+      db.prepare("INSERT INTO app_settings (key, valueJson) VALUES ('migrated_denuncias_module_v1', ?)").run(JSON.stringify({ at: new Date().toISOString() }));
+    }
+  } catch (err) {
+    console.warn('[Denuncias module migration warning]:', err);
   }
 
   // Transparently migrate any legacy plaintext passwords for Superusuario and remove passwords for all other roles
@@ -1448,6 +1508,20 @@ function setupApiRoutes(app: express.Express) {
           operacion = 'ELIMINAR_EXPEDIENTE';
           descripcion = `Eliminación de expediente ID #${entidadId || '?'}`;
         }
+      } else if (reqPath.startsWith('/denuncias')) {
+        modulo = 'Denuncias y Expedientes';
+        entidad = 'denuncias';
+        const label = body.nroActuacion ? `${body.nroActuacion}/${body.anio || ''}${body.letras ? ` ${body.letras}` : ''}` : (entidadId ? `#${entidadId}` : '');
+        if (method === 'POST') {
+          operacion = 'ALTA_DENUNCIA';
+          descripcion = `Registro de ${body.tipoDiligencia || 'Denuncia'} ${label}${body.juzgado ? ` — ${body.juzgado}` : ''}`;
+        } else if (method === 'PUT') {
+          operacion = 'MODIFICAR_DENUNCIA';
+          descripcion = `Modificación de ${body.tipoDiligencia || 'Denuncia'} ${label}`;
+        } else {
+          operacion = 'ELIMINAR_DENUNCIA';
+          descripcion = `Eliminación de denuncia / expediente judicial ID #${entidadId || '?'}`;
+        }
       } else if (reqPath.startsWith('/personal')) {
         modulo = 'Personal & Legajos';
         entidad = 'personal';
@@ -1826,6 +1900,7 @@ function setupApiRoutes(app: express.Express) {
 
       const dataTables = [
         { table: 'expedientes', label: 'expediente(s)' },
+        { table: 'denuncias', label: 'denuncia(s) / expediente(s) judicial(es)' },
         { table: 'personal', label: 'legajo(s) de personal' },
         { table: 'moviles', label: 'móvil(es)' },
         { table: 'reparaciones', label: 'reparación(es)' },
@@ -4156,6 +4231,200 @@ function setupApiRoutes(app: express.Express) {
     }
   });
 
+  // Denuncias y Expedientes (Sumarios de Prevención / Expedientes Judiciales)
+  const parseDenunciaRow = (row: any) => {
+    let denunciante = { apellido: '', nombre: '', dni: '', ocupacion: '', domicilio: '' };
+    let denunciados: any[] = [];
+    try {
+      const parsed = typeof row.denuncianteJson === 'string' ? JSON.parse(row.denuncianteJson) : row.denuncianteJson;
+      if (parsed && typeof parsed === 'object') {
+        denunciante = {
+          apellido: String(parsed.apellido || ''),
+          nombre: String(parsed.nombre || ''),
+          dni: String(parsed.dni || ''),
+          ocupacion: String(parsed.ocupacion || ''),
+          domicilio: String(parsed.domicilio || '')
+        };
+      }
+    } catch {}
+    try {
+      const parsedList = typeof row.denunciadosJson === 'string' ? JSON.parse(row.denunciadosJson) : row.denunciadosJson;
+      if (Array.isArray(parsedList)) {
+        denunciados = parsedList;
+      }
+    } catch {}
+    return {
+      id: row.id,
+      fecha: row.fecha || '',
+      tipoDiligencia: row.tipoDiligencia === 'Expediente Judicial' ? 'Expediente Judicial' : 'Sumario de Prevención',
+      nroActuacion: row.nroActuacion || '',
+      anio: row.anio || '',
+      letras: row.letras || '',
+      caratula: row.tipoDiligencia === 'Expediente Judicial' ? '' : (row.caratula || ''),
+      juzgado: row.juzgado || '',
+      denunciante,
+      denunciados,
+      resumen: row.resumen || '',
+      hasPpi: Boolean(row.hasPpi) || denunciados.some((d: any) => Boolean(d?.esPersonalPolicial)),
+      delegacionId: Number(row.delegacionId) || 1,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt
+    };
+  };
+
+  const normalizeDenunciaPayload = (body: any, fallbackDelId: number) => {
+    const tipoDiligencia = body?.tipoDiligencia === 'Expediente Judicial'
+      ? 'Expediente Judicial'
+      : body?.tipoDiligencia === 'Sumario de Prevención'
+        ? 'Sumario de Prevención'
+        : null;
+    if (!tipoDiligencia) {
+      return { error: 'Tipo de diligencia inválido. Debe seleccionar Sumario de Prevención o Expediente Judicial.' };
+    }
+    const fecha = String(body?.fecha || '').trim();
+    const nroActuacion = String(body?.nroActuacion || '').trim();
+    const anio = String(body?.anio || '').trim();
+    const letras = String(body?.letras || '').trim();
+    const juzgado = String(body?.juzgado || '').trim();
+    if (!fecha || !nroActuacion || !anio || !juzgado) {
+      return { error: 'Fecha, N°, Año y Juzgado son campos obligatorios.' };
+    }
+    const caratula = tipoDiligencia === 'Expediente Judicial' ? '' : String(body?.caratula || '').trim();
+    if (tipoDiligencia === 'Sumario de Prevención' && !caratula) {
+      return { error: 'La Carátula es obligatoria para Sumarios de Prevención.' };
+    }
+
+    const rawDen = body?.denunciante || {};
+    const denunciante = {
+      apellido: String(rawDen.apellido || '').trim(),
+      nombre: String(rawDen.nombre || '').trim(),
+      dni: String(rawDen.dni || '').trim(),
+      ocupacion: String(rawDen.ocupacion || '').trim(),
+      domicilio: String(rawDen.domicilio || '').trim()
+    };
+
+    const rawDenunciados = Array.isArray(body?.denunciados) ? body.denunciados : [];
+    const denunciados = rawDenunciados.map((d: any, idx: number) => {
+      const autoresDesconocidos = Boolean(d?.autoresDesconocidos);
+      const esPersonalPolicial = Boolean(d?.esPersonalPolicial);
+      return {
+        id: String(d?.id || `den-${idx + 1}`),
+        autoresDesconocidos,
+        apellido: autoresDesconocidos ? '' : String(d?.apellido || '').trim(),
+        nombre: autoresDesconocidos ? '' : String(d?.nombre || '').trim(),
+        dni: autoresDesconocidos ? '' : String(d?.dni || '').trim(),
+        ocupacion: autoresDesconocidos ? '' : String(d?.ocupacion || '').trim(),
+        domicilio: autoresDesconocidos ? '' : String(d?.domicilio || '').trim(),
+        esPersonalPolicial,
+        jerarquia: esPersonalPolicial ? String(d?.jerarquia || '').trim() : '',
+        prestacionServicio: esPersonalPolicial ? String(d?.prestacionServicio || '').trim() : ''
+      };
+    });
+
+    const hasPpi = denunciados.some((d: any) => d.esPersonalPolicial) ? 1 : 0;
+    const resumen = String(body?.resumen || '').trim();
+    const delegacionId = Number(body?.delegacionId) || fallbackDelId || 1;
+
+    return {
+      data: {
+        fecha,
+        tipoDiligencia,
+        nroActuacion,
+        anio,
+        letras,
+        caratula,
+        juzgado,
+        denuncianteJson: JSON.stringify(denunciante),
+        denunciadosJson: JSON.stringify(denunciados),
+        resumen,
+        hasPpi,
+        delegacionId
+      }
+    };
+  };
+
+  app.get('/api/denuncias', requireAuth, (req: AuthedRequest, res: Response) => {
+    const reqDelId = req.query.delegacionId ? Number(req.query.delegacionId) : null;
+    const filter = buildDelegacionFilter(req.authUser!, reqDelId);
+    if (!filter) return res.status(403).json({ error: 'Acceso denegado a la delegación solicitada.' });
+    const rows = db.prepare(`SELECT * FROM denuncias ${filter.clause} ORDER BY id DESC`).all(...filter.params) as any[];
+    res.json(rows.map(parseDenunciaRow));
+  });
+
+  app.post('/api/denuncias', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const parsed = normalizeDenunciaPayload(req.body, req.authUser!.delegacionId || 1);
+      if ('error' in parsed) {
+        return res.status(400).json({ error: parsed.error });
+      }
+      const d = parsed.data;
+      const errMsg = checkUpsertAccess(req.authUser!, 'denuncias', req.body?.id, d.delegacionId);
+      if (errMsg) return res.status(403).json({ error: errMsg });
+
+      const now = new Date().toISOString();
+      const info = db.prepare(`
+        INSERT OR REPLACE INTO denuncias (
+          id, fecha, tipoDiligencia, nroActuacion, anio, letras, caratula, juzgado,
+          denuncianteJson, denunciadosJson, resumen, hasPpi, delegacionId, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        req.body?.id || null,
+        d.fecha, d.tipoDiligencia, d.nroActuacion, d.anio, d.letras, d.caratula, d.juzgado,
+        d.denuncianteJson, d.denunciadosJson, d.resumen, d.hasPpi, d.delegacionId,
+        req.body?.createdAt || now,
+        now
+      );
+      res.json({ id: req.body?.id || info.lastInsertRowid, success: true });
+    } catch (err: any) {
+      console.error('[POST /api/denuncias error]:', err.message);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/denuncias/:id', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'ID inválido' });
+      const parsed = normalizeDenunciaPayload(req.body, req.authUser!.delegacionId || 1);
+      if ('error' in parsed) {
+        return res.status(400).json({ error: parsed.error });
+      }
+      const d = parsed.data;
+      const errMsg = checkUpdateAccess(req.authUser!, 'denuncias', id, d.delegacionId);
+      if (errMsg) return res.status(403).json({ error: errMsg });
+
+      const now = new Date().toISOString();
+      db.prepare(`
+        UPDATE denuncias SET
+          fecha = ?, tipoDiligencia = ?, nroActuacion = ?, anio = ?, letras = ?, caratula = ?, juzgado = ?,
+          denuncianteJson = ?, denunciadosJson = ?, resumen = ?, hasPpi = ?, delegacionId = ?, updatedAt = ?
+        WHERE id = ?
+      `).run(
+        d.fecha, d.tipoDiligencia, d.nroActuacion, d.anio, d.letras, d.caratula, d.juzgado,
+        d.denuncianteJson, d.denunciadosJson, d.resumen, d.hasPpi, d.delegacionId, now, id
+      );
+      res.json({ success: true });
+    } catch (err: any) {
+      console.error('[PUT /api/denuncias error]:', err.message);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/denuncias/:id', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'ID inválido' });
+      const errMsg = checkDeleteAccess(req.authUser!, 'denuncias', id);
+      if (errMsg) return res.status(403).json({ error: errMsg });
+
+      db.prepare('DELETE FROM denuncias WHERE id = ?').run(id);
+      res.json({ success: true });
+    } catch (err: any) {
+      console.error('[DELETE /api/denuncias error]:', err.message);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // Catálogos Dinámicos Compartidos
   app.get('/api/dynamic-catalogs', requireAuth, (_req: Request, res: Response) => {
     const rows = db.prepare('SELECT * FROM dynamic_catalogs ORDER BY category ASC, value ASC').all();
@@ -4215,6 +4484,7 @@ function setupApiRoutes(app: express.Express) {
     const delegaciones = db.prepare('SELECT * FROM delegaciones ORDER BY id ASC').all();
     const seriesNumerario = db.prepare(`SELECT * FROM series_numerario ${delClause} ORDER BY id ASC`).all(...delParams);
     const foliosNumerario = db.prepare(`SELECT * FROM folios_numerario ${delClause} ORDER BY id ASC`).all(...delParams);
+    const denuncias = (db.prepare(`SELECT * FROM denuncias ${delClause} ORDER BY id DESC`).all(...delParams) as any[]).map(parseDenunciaRow);
     const roles = db.prepare('SELECT * FROM custom_roles ORDER BY id ASC').all().map((r: any) => {
       const isSuper = r.nombre === 'superusuario';
       const isReadOnly = isSuper ? false : Boolean(r.readOnly);
@@ -4242,6 +4512,7 @@ function setupApiRoutes(app: express.Express) {
 
     res.json({
       expedientes,
+      denuncias,
       personal,
       moviles,
       reparaciones,
@@ -4306,6 +4577,7 @@ function setupApiRoutes(app: express.Express) {
       institutionalConfigs: db.prepare('SELECT * FROM institutional_configs').all(),
       users: sanitizedUsers,
       expedientes: db.prepare(`SELECT * FROM expedientes ${delClause}`).all(...delParams),
+      denuncias: (db.prepare(`SELECT * FROM denuncias ${delClause}`).all(...delParams) as any[]).map(parseDenunciaRow),
       personal: db.prepare(`SELECT * FROM personal ${delClause}`).all(...delParams),
       moviles: db.prepare(`SELECT * FROM moviles ${delClause}`).all(...delParams),
       reparaciones: db.prepare(`SELECT * FROM reparaciones ${delClause}`).all(...delParams),
@@ -4546,6 +4818,7 @@ function setupApiRoutes(app: express.Express) {
       const {
         confirmPassword,
         clearExpedientes = true,
+        clearDenuncias = true,
         clearPersonal = true,
         clearFolios = true,
         clearPersonas = true,
@@ -4571,6 +4844,7 @@ function setupApiRoutes(app: express.Express) {
 
       const clearTx = db.transaction(() => {
         if (clearExpedientes) db.exec('DELETE FROM expedientes');
+        if (clearDenuncias) db.exec('DELETE FROM denuncias');
         if (clearFolios) db.exec('DELETE FROM folios_numerario');
         if (clearPersonas) db.exec('DELETE FROM personas');
         if (clearLicencias) db.exec('DELETE FROM licencias');

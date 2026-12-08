@@ -28,7 +28,9 @@ import {
   Personal,
   DynamicCatalog,
   InstitutionalConfig,
-  ExpedienteCustomFields
+  ExpedienteCustomFields,
+  DenunciaRegistro,
+  DenunciaDenunciado
 } from '../../types/sgp';
 import { ExpedienteFormModal } from '../expedientes/ExpedienteFormModal';
 import { AttachmentZoomModal } from '../common/AttachmentZoomModal';
@@ -41,6 +43,7 @@ import autoTable from 'jspdf-autotable';
 
 interface PpiModuleProps {
   expedientes: Expediente[];
+  denuncias?: DenunciaRegistro[];
   personalList: Personal[];
   catalogs: DynamicCatalog[];
   institutionalConfig: InstitutionalConfig;
@@ -50,8 +53,35 @@ interface PpiModuleProps {
   onOpenExpediente?: (exp: Expediente) => void;
 }
 
+interface UnifiedPpiItem {
+  key: string;
+  source: 'EXPEDIENTE' | 'DENUNCIA';
+  expediente?: Expediente;
+  custom?: ExpedienteCustomFields;
+  denuncia?: DenunciaRegistro;
+  denunciadoPpi?: DenunciaDenunciado;
+  actuacionLabel: string;
+  subLabel: string;
+  jerarquia: string;
+  apellidoNombre: string;
+  dni: string;
+  plazaOrServicioLabel: string;
+  plazaOrServicioValue: string;
+  juzgado: string;
+  dependenciaOrPrestacion: string;
+  requerimientoOrDiligencia: string;
+  caratulaOrResumen: string;
+  detalles: string;
+  fecha: string;
+  estado: string;
+  isFaltaOficio: boolean;
+  isDelivered: boolean;
+  fechaElevacion?: string;
+}
+
 export const PpiModule: React.FC<PpiModuleProps> = ({
   expedientes,
+  denuncias = [],
   personalList,
   catalogs,
   institutionalConfig,
@@ -91,82 +121,148 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingExpediente, setEditingExpediente] = useState<Expediente | null>(null);
   const [viewingDetailCase, setViewingDetailCase] = useState<Expediente | null>(null);
+  const [viewingDetailDenuncia, setViewingDetailDenuncia] = useState<{ denuncia: DenunciaRegistro; officer: DenunciaDenunciado } | null>(null);
   const [zoomImage, setZoomImage] = useState<{ src: string; title: string } | null>(null);
   const [previewPdf, setPreviewPdf] = useState<{ blob: Blob; title: string; filename: string } | null>(null);
 
   const jerarquias = catalogs.filter((c) => c.category === 'Jerarquias').map((c) => c.value);
-  const juzgados = Array.from(new Set(expedientes.map((e) => e.juzgado).filter(Boolean)));
 
-  // Extract all PPI Expedientes
-  const ppiExpedientes = useMemo(() => {
-    return expedientes.filter((e) => {
-      try {
-        const custom: ExpedienteCustomFields = e.customFieldsJson ? JSON.parse(e.customFieldsJson) : {};
-        return !!custom.isPPI;
-      } catch {
-        return false;
-      }
-    });
-  }, [expedientes]);
+  // Extract all PPI Expedientes + Denuncias with Personal Policial
+  const ppiItems = useMemo<UnifiedPpiItem[]>(() => {
+    const items: UnifiedPpiItem[] = [];
 
-  // Filtered List
-  const filteredList = useMemo(() => {
-    return ppiExpedientes.filter((e) => {
+    expedientes.forEach((e) => {
       let custom: ExpedienteCustomFields = {};
       try {
         custom = e.customFieldsJson ? JSON.parse(e.customFieldsJson) : {};
       } catch {
-        // ignore
+        return;
       }
+      if (!custom.isPPI) return;
+      items.push({
+        key: `exp-${e.id}`,
+        source: 'EXPEDIENTE',
+        expediente: e,
+        custom,
+        actuacionLabel: custom.isFaltaOficio ? `FO-${e.nroExpediente}` : `Expte. N° ${e.nroExpediente}/${e.anio}`,
+        subLabel: `Oficio: ${custom.oficioOrigen || e.tipoOficio}${custom.letrasOficio ? ` (${custom.letrasOficio})` : ''}`,
+        jerarquia: custom.ppiJerarquia || '',
+        apellidoNombre: custom.ppiApellidoNombre || 'Sin nombre registrado',
+        dni: custom.ppiDni || '',
+        plazaOrServicioLabel: 'Plaza',
+        plazaOrServicioValue: custom.ppiPlaza || 'S/P',
+        juzgado: e.juzgado || 'S/D',
+        dependenciaOrPrestacion: custom.dependenciaSolicitante || e.dependencia || 'S/D',
+        requerimientoOrDiligencia: e.tipoRequerimiento || 'Peritaje',
+        caratulaOrResumen: e.caratula || e.observaciones || '',
+        detalles: custom.ppiDetalles || '',
+        fecha: e.fechaIngreso || '',
+        estado: e.estado,
+        isFaltaOficio: Boolean(custom.isFaltaOficio),
+        isDelivered: custom.condicionElevacion === 'Entregado' || e.estado === 'Elevado',
+        fechaElevacion: e.fechaElevacion
+      });
+    });
 
-      if (filterJerarquia && custom.ppiJerarquia !== filterJerarquia) return false;
-      if (filterJuzgado && e.juzgado !== filterJuzgado) return false;
-      if (filterEstado && e.estado !== filterEstado) return false;
+    (denuncias || []).forEach((d) => {
+      const ppiOfficers = (d.denunciados || []).filter((den) => den.esPersonalPolicial);
+      ppiOfficers.forEach((off, idx) => {
+        const isSumario = d.tipoDiligencia === 'Sumario de Prevención';
+        const fullName = off.autoresDesconocidos
+          ? 'Efectivo Policial (Sin identificar)'
+          : [off.apellido, off.nombre].filter(Boolean).join(', ') || 'Sin nombre registrado';
+        items.push({
+          key: `den-${d.id}-${off.id || idx}`,
+          source: 'DENUNCIA',
+          denuncia: d,
+          denunciadoPpi: off,
+          actuacionLabel: `${isSumario ? 'Sum. Prev.' : 'Expte. Jud.'} N° ${d.nroActuacion}/${d.anio}${d.letras ? ` ${d.letras}` : ''}`,
+          subLabel: `Denuncias · ${d.tipoDiligencia}`,
+          jerarquia: off.jerarquia || '',
+          apellidoNombre: fullName,
+          dni: off.dni || '',
+          plazaOrServicioLabel: 'Prestación',
+          plazaOrServicioValue: off.prestacionServicio || 'S/D',
+          juzgado: d.juzgado || 'S/D',
+          dependenciaOrPrestacion: off.prestacionServicio || 'S/D',
+          requerimientoOrDiligencia: d.tipoDiligencia,
+          caratulaOrResumen: isSumario && d.caratula ? d.caratula : d.resumen || '',
+          detalles: d.resumen || '',
+          fecha: d.fecha || '',
+          estado: 'Denuncia / Actuación',
+          isFaltaOficio: false,
+          isDelivered: false
+        });
+      });
+    });
 
-      if (filterOficio === 'CON_OFICIO' && custom.isFaltaOficio) return false;
-      if (filterOficio === 'SIN_OFICIO' && !custom.isFaltaOficio) return false;
+    return items;
+  }, [expedientes, denuncias]);
+
+  const juzgados = useMemo(
+    () => Array.from(new Set(ppiItems.map((i) => i.juzgado).filter((j) => j && j !== 'S/D'))),
+    [ppiItems]
+  );
+
+  // Filtered List
+  const filteredList = useMemo(() => {
+    return ppiItems.filter((item) => {
+      if (filterJerarquia && item.jerarquia !== filterJerarquia) return false;
+      if (filterJuzgado && item.juzgado !== filterJuzgado) return false;
+      if (filterEstado && item.estado !== filterEstado) return false;
+
+      if (filterOficio === 'CON_OFICIO' && item.isFaltaOficio) return false;
+      if (filterOficio === 'SIN_OFICIO' && !item.isFaltaOficio) return false;
 
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase().trim();
-        const expMatch = `${e.nroExpediente}/${e.anio}`.toLowerCase().includes(q);
-        const nameMatch = (custom.ppiApellidoNombre || '').toLowerCase().includes(q);
-        const plazaMatch = (custom.ppiPlaza || '').toLowerCase().includes(q);
-        const dniMatch = (custom.ppiDni || '').includes(q);
-        const jerMatch = (custom.ppiJerarquia || '').toLowerCase().includes(q);
-        const juzMatch = (e.juzgado || '').toLowerCase().includes(q);
-        const carMatch = (e.caratula || '').toLowerCase().includes(q);
-        const detMatch = (custom.ppiDetalles || '').toLowerCase().includes(q);
-
-        return expMatch || nameMatch || plazaMatch || dniMatch || jerMatch || juzMatch || carMatch || detMatch;
+        const hay = [
+          item.actuacionLabel,
+          item.subLabel,
+          item.apellidoNombre,
+          item.plazaOrServicioValue,
+          item.dni,
+          item.jerarquia,
+          item.juzgado,
+          item.dependenciaOrPrestacion,
+          item.caratulaOrResumen,
+          item.detalles
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(q);
       }
 
       return true;
     });
-  }, [ppiExpedientes, filterJerarquia, filterJuzgado, filterEstado, filterOficio, searchTerm]);
+  }, [ppiItems, filterJerarquia, filterJuzgado, filterEstado, filterOficio, searchTerm]);
 
   // Metrics
   const metrics = useMemo(() => {
-    const total = ppiExpedientes.length;
+    const total = ppiItems.length;
     let conOficio = 0;
     let sinOficio = 0;
     let enTramite = 0;
     let elevados = 0;
+    let desdeDenuncias = 0;
     const uniqueOfficers = new Set<string>();
 
-    ppiExpedientes.forEach((e) => {
-      let c: ExpedienteCustomFields = {};
-      try {
-        c = e.customFieldsJson ? JSON.parse(e.customFieldsJson) : {};
-      } catch {
-        // ignore
+    ppiItems.forEach((item) => {
+      if (item.source === 'DENUNCIA') {
+        desdeDenuncias++;
+        enTramite++;
+      } else {
+        if (item.isFaltaOficio) sinOficio++;
+        else conOficio++;
+        if (item.isDelivered) elevados++;
+        else enTramite++;
       }
-      if (c.isFaltaOficio) sinOficio++;
-      else conOficio++;
 
-      if (e.estado === 'Elevado' || c.condicionElevacion === 'Entregado') elevados++;
-      else enTramite++;
-
-      const officerKey = c.ppiPlaza || c.ppiDni || c.ppiApellidoNombre;
+      const officerKey =
+        item.source === 'EXPEDIENTE'
+          ? item.custom?.ppiPlaza || item.dni || item.apellidoNombre
+          : item.dni || `${item.jerarquia}-${item.apellidoNombre}`;
       if (officerKey) uniqueOfficers.add(officerKey);
     });
 
@@ -176,9 +272,10 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
       sinOficio,
       enTramite,
       elevados,
+      desdeDenuncias,
       totalOfficers: uniqueOfficers.size
     };
-  }, [ppiExpedientes]);
+  }, [ppiItems]);
 
   // Open modal for new PPI case
   const handleOpenNewPpiCase = () => {
@@ -217,27 +314,20 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
     );
 
     // Table
-    const tableData = filteredList.map((exp) => {
-      let c: ExpedienteCustomFields = {};
-      try {
-        c = exp.customFieldsJson ? JSON.parse(exp.customFieldsJson) : {};
-      } catch {
-        // ignore
-      }
-
-      const officer = `${c.ppiJerarquia || 'S/D'} ${c.ppiApellidoNombre || 'Sin Asignar'}\nPlaza: ${c.ppiPlaza || 'S/P'}${c.ppiDni ? ` | DNI: ${c.ppiDni}` : ''}`;
-      const caseNumber = c.isFaltaOficio ? `FO-${exp.nroExpediente}` : `N° ${exp.nroExpediente}/${exp.anio}`;
-      const oficioInfo = `${c.oficioOrigen || exp.tipoOficio}${c.letrasOficio ? ` (${c.letrasOficio})` : ''}`;
-      const elevation = c.condicionElevacion === 'Entregado' ? `Elevado: ${exp.fechaElevacion || 'Sí'}` : 'No entregado';
+    const tableData = filteredList.map((item) => {
+      const officer = `${item.jerarquia || 'S/D'} ${item.apellidoNombre || 'Sin Asignar'}\n${item.plazaOrServicioLabel}: ${item.plazaOrServicioValue}${item.dni ? ` | DNI: ${item.dni}` : ''}`;
+      const elevation = item.source === 'DENUNCIA'
+        ? `Fecha: ${item.fecha || 'S/D'}`
+        : (item.isDelivered ? `Elevado: ${item.fechaElevacion || 'Sí'}` : 'No entregado');
 
       return [
-        caseNumber,
-        oficioInfo,
+        item.actuacionLabel,
+        item.subLabel,
         officer,
-        exp.juzgado || 'S/D',
-        exp.tipoRequerimiento || 'Peritaje',
-        exp.caratula || exp.observaciones || '-',
-        exp.estado,
+        item.juzgado,
+        item.requerimientoOrDiligencia,
+        item.caratulaOrResumen || '-',
+        item.estado,
         elevation
       ];
     });
@@ -307,47 +397,38 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
   const handleExportCsv = () => {
     if (!perms.canExport) return;
     const headers = [
-      'Expediente',
-      'Año',
-      'Tipo Oficio',
-      'Oficio Origen',
+      'Origen',
+      'Actuación / Expediente',
+      'Tipo / Oficio',
       'Jerarquía PPI',
-      'Plaza PPI',
+      'Plaza / Prestación de Servicio',
       'Apellido y Nombre PPI',
       'DNI PPI',
-      'Detalles PPI',
+      'Detalles / Resumen',
       'Juzgado',
-      'Dependencia Solicitante',
-      'Tipo Requerimiento',
+      'Dependencia / Prestación',
+      'Requerimiento / Diligencia',
       'Estado',
-      'Fecha Ingreso',
+      'Fecha',
       'Condición Elevación'
     ];
 
-    const rows = filteredList.map((exp) => {
-      let c: ExpedienteCustomFields = {};
-      try {
-        c = exp.customFieldsJson ? JSON.parse(exp.customFieldsJson) : {};
-      } catch {
-        // ignore
-      }
-
+    const rows = filteredList.map((item) => {
       return [
-        `"${exp.nroExpediente}"`,
-        `"${exp.anio}"`,
-        `"${exp.tipoOficio}"`,
-        `"${c.oficioOrigen || ''}"`,
-        `"${c.ppiJerarquia || ''}"`,
-        `"${c.ppiPlaza || ''}"`,
-        `"${c.ppiApellidoNombre || ''}"`,
-        `"${c.ppiDni || ''}"`,
-        `"${(c.ppiDetalles || '').replace(/"/g, '""')}"`,
-        `"${exp.juzgado || ''}"`,
-        `"${c.dependenciaSolicitante || exp.dependencia || ''}"`,
-        `"${exp.tipoRequerimiento || ''}"`,
-        `"${exp.estado}"`,
-        `"${exp.fechaIngreso || ''}"`,
-        `"${c.condicionElevacion || ''}"`
+        `"${item.source === 'DENUNCIA' ? 'Denuncias y Expedientes' : 'Expedientes'}"`,
+        `"${item.actuacionLabel}"`,
+        `"${item.subLabel}"`,
+        `"${item.jerarquia}"`,
+        `"${item.plazaOrServicioValue}"`,
+        `"${item.apellidoNombre}"`,
+        `"${item.dni}"`,
+        `"${(item.detalles || item.caratulaOrResumen || '').replace(/"/g, '""')}"`,
+        `"${item.juzgado}"`,
+        `"${item.dependenciaOrPrestacion}"`,
+        `"${item.requerimientoOrDiligencia}"`,
+        `"${item.estado}"`,
+        `"${item.fecha}"`,
+        `"${item.source === 'DENUNCIA' ? 'Registro Denuncia' : (item.isDelivered ? 'Entregado' : 'No entregado')}"`
       ];
     });
 
@@ -461,7 +542,7 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
             {metrics.total}
           </div>
           <span className="text-[10px] text-slate-500 font-mono mt-0.5 block">
-            {metrics.conOficio} C/Oficio • {metrics.sinOficio} S/Oficio
+            {metrics.conOficio} C/Of • {metrics.sinOficio} S/Of • {metrics.desdeDenuncias} Den.
           </span>
         </div>
 
@@ -558,7 +639,7 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
 
           <div className="flex items-center gap-3">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Mostrando <strong className="text-slate-900 dark:text-white">{filteredList.length}</strong> de <strong className="text-slate-900 dark:text-white">{ppiExpedientes.length}</strong> causas PPI
+              Mostrando <strong className="text-slate-900 dark:text-white">{filteredList.length}</strong> de <strong className="text-slate-900 dark:text-white">{ppiItems.length}</strong> causas PPI
             </div>
 
             <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5">
@@ -689,19 +770,13 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
       ) : viewMode === 'cards' ? (
         /* ================= CARDS VIEW ================= */
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filteredList.map((exp) => {
-            let custom: ExpedienteCustomFields = {};
-            try {
-              custom = exp.customFieldsJson ? JSON.parse(exp.customFieldsJson) : {};
-            } catch {
-              // ignore
-            }
-
-            const isDelivered = custom.condicionElevacion === 'Entregado' || exp.estado === 'Elevado';
+          {filteredList.map((item) => {
+            const exp = item.expediente;
+            const custom = item.custom || {};
 
             return (
               <div
-                key={exp.id}
+                key={item.key}
                 className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm hover:shadow-md transition-all overflow-hidden flex flex-col justify-between"
               >
                 {/* Header Strip */}
@@ -712,31 +787,38 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
                         <ShieldAlert className="w-5 h-5" />
                       </div>
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-black text-sm font-mono text-sky-900 dark:text-sky-300">
-                            {custom.isFaltaOficio ? `FO-${exp.nroExpediente}` : `Expte. N° ${exp.nroExpediente}/${exp.anio}`}
+                            {item.actuacionLabel}
                           </span>
-                          {custom.isFaltaOficio && (
+                          {item.isFaltaOficio && (
                             <span className="text-[10px] font-bold px-1.5 py-0.2 bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 rounded border border-amber-300">
                               Sin Oficio
                             </span>
                           )}
+                          {item.source === 'DENUNCIA' && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.2 bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 rounded border border-indigo-300 dark:border-indigo-800">
+                              Desde Denuncias
+                            </span>
+                          )}
                         </div>
                         <span className="text-xs text-slate-500 font-mono">
-                          Oficio: {custom.oficioOrigen || exp.tipoOficio} {custom.letrasOficio ? `(${custom.letrasOficio})` : ''}
+                          {item.subLabel}
                         </span>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1.5">
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        exp.estado === 'Elevado'
+                        item.source === 'DENUNCIA'
+                          ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300'
+                          : item.estado === 'Elevado'
                           ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                          : exp.estado === 'Diligenciado'
+                          : item.estado === 'Diligenciado'
                           ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
                           : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                       }`}>
-                        {exp.estado}
+                        {item.estado}
                       </span>
                     </div>
                   </div>
@@ -746,30 +828,30 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
                 <div className="p-4 space-y-3.5 flex-1 text-xs">
                   {/* Officer Info Card */}
                   <div className="p-3 bg-sky-50/70 dark:bg-sky-950/30 rounded-xl border border-sky-200 dark:border-sky-900/60 space-y-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-sky-900 dark:text-sky-300 flex items-center gap-1">
                         <User className="w-3.5 h-3.5" />
                         Efectivo Policial Involucrado
                       </span>
                       <span className="font-mono text-xs font-bold bg-white dark:bg-slate-800 px-2 py-0.5 rounded-md border border-sky-200 dark:border-sky-700 text-sky-800 dark:text-sky-300">
-                        Plaza: {custom.ppiPlaza || 'S/P'}
+                        {item.plazaOrServicioLabel}: {item.plazaOrServicioValue}
                       </span>
                     </div>
 
-                    <div className="flex items-baseline gap-2">
+                    <div className="flex items-baseline gap-2 flex-wrap">
                       <span className="text-sm font-black text-slate-900 dark:text-white">
-                        {custom.ppiJerarquia} {custom.ppiApellidoNombre || 'Sin nombre registrado'}
+                        {item.jerarquia} {item.apellidoNombre}
                       </span>
-                      {custom.ppiDni && (
+                      {item.dni && (
                         <span className="text-[11px] font-mono text-slate-500">
-                          (DNI: {custom.ppiDni})
+                          (DNI: {item.dni})
                         </span>
                       )}
                     </div>
 
-                    {custom.ppiDetalles && (
-                      <p className="text-[11px] text-sky-950 dark:text-sky-200 italic bg-white/60 dark:bg-slate-900/60 p-2 rounded-lg border border-sky-100 dark:border-sky-900/40">
-                        {custom.ppiDetalles}
+                    {item.detalles && (
+                      <p className="text-[11px] text-sky-950 dark:text-sky-200 italic bg-white/60 dark:bg-slate-900/60 p-2 rounded-lg border border-sky-100 dark:border-sky-900/40 line-clamp-3">
+                        {item.detalles}
                       </p>
                     )}
                   </div>
@@ -779,55 +861,65 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
                     <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
                       <Scale className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                       <span className="font-semibold text-slate-700 dark:text-slate-300">Juzgado:</span>
-                      <span className="truncate">{exp.juzgado}</span>
+                      <span className="truncate">{item.juzgado}</span>
                     </div>
 
                     <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
                       <Building className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                      <span className="font-semibold text-slate-700 dark:text-slate-300">Dependencia:</span>
-                      <span className="truncate">{custom.dependenciaSolicitante || exp.dependencia}</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        {item.source === 'DENUNCIA' ? 'Prestación de Servicio:' : 'Dependencia:'}
+                      </span>
+                      <span className="truncate">{item.dependenciaOrPrestacion}</span>
                     </div>
 
                     <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
                       <FileCheck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-                      <span className="font-semibold text-slate-700 dark:text-slate-300">Labor Requerida:</span>
-                      <span className="font-bold text-teal-700 dark:text-teal-400">{exp.tipoRequerimiento}</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        {item.source === 'DENUNCIA' ? 'Diligencia:' : 'Labor Requerida:'}
+                      </span>
+                      <span className="font-bold text-teal-700 dark:text-teal-400">{item.requerimientoOrDiligencia}</span>
                     </div>
 
-                    {exp.caratula && (
+                    {item.caratulaOrResumen && (
                       <div className="text-[11px] text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40 p-2 rounded-lg border border-slate-100 dark:border-slate-800 line-clamp-2">
-                        {exp.caratula}
+                        {item.caratulaOrResumen}
                       </div>
                     )}
                   </div>
 
-                  {/* Elevación / Entrega status */}
+                  {/* Elevación / Fecha status */}
                   <div className="flex items-center justify-between p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 text-[11px]">
                     <div className="flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Ingreso: <strong>{exp.fechaIngreso}</strong></span>
+                      <span>{item.source === 'DENUNCIA' ? 'Fecha:' : 'Ingreso:'} <strong>{item.fecha}</strong></span>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      {isDelivered ? (
-                        <span className="text-emerald-700 dark:text-emerald-400 font-bold flex items-center gap-1">
-                          <CheckCircle className="w-3.5 h-3.5" />
-                          Elevado ({exp.fechaElevacion || 'Formal'})
-                        </span>
-                      ) : (
-                        <span className="text-amber-700 dark:text-amber-400 font-semibold flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5" />
-                          No entregado aún
-                        </span>
-                      )}
-                    </div>
+                    {item.source === 'EXPEDIENTE' ? (
+                      <div className="flex items-center gap-1.5">
+                        {item.isDelivered ? (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-bold flex items-center gap-1">
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            Elevado ({item.fechaElevacion || 'Formal'})
+                          </span>
+                        ) : (
+                          <span className="text-amber-700 dark:text-amber-400 font-semibold flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5" />
+                            No entregado aún
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-indigo-700 dark:text-indigo-300 font-semibold">
+                        Sincronizado de Denuncias
+                      </span>
+                    )}
                   </div>
                 </div>
 
                 {/* Footer Actions */}
                 <div className="p-3 bg-slate-50 dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    {custom.imagenOficioUri && (
+                    {exp && custom.imagenOficioUri && (
                       <button
                         onClick={() => setZoomImage({ src: custom.imagenOficioUri!, title: `Oficio Causa PPI - Expte N° ${exp.nroExpediente}` })}
                         className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 rounded-lg"
@@ -840,13 +932,19 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
 
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={() => setViewingDetailCase(exp)}
+                      onClick={() => {
+                        if (item.source === 'EXPEDIENTE' && exp) {
+                          setViewingDetailCase(exp);
+                        } else if (item.denuncia && item.denunciadoPpi) {
+                          setViewingDetailDenuncia({ denuncia: item.denuncia, officer: item.denunciadoPpi });
+                        }
+                      }}
                       className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg transition-colors"
                     >
                       Ver Detalle
                     </button>
 
-                    {perms.canEdit && (
+                    {item.source === 'EXPEDIENTE' && exp && perms.canEdit && (
                       <button
                         onClick={() => {
                           setEditingExpediente(exp);
@@ -856,6 +954,16 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
                       >
                         <Edit className="w-3.5 h-3.5" />
                         <span>Editar</span>
+                      </button>
+                    )}
+
+                    {item.source === 'DENUNCIA' && onNavigate && (
+                      <button
+                        onClick={() => onNavigate('denuncias')}
+                        className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-all"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                        <span>Ir a Denuncias</span>
                       </button>
                     )}
                   </div>
@@ -871,76 +979,72 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-sky-900/10 dark:bg-sky-950/40 text-sky-900 dark:text-sky-300 font-bold border-b border-sky-200 dark:border-sky-900 uppercase text-[10px]">
-                  <th className="py-3 px-4">Expediente</th>
+                  <th className="py-3 px-4">Actuación / Expediente</th>
                   <th className="py-3 px-4">Efectivo PPI Involucrado</th>
-                  <th className="py-3 px-4">Plaza Policial</th>
+                  <th className="py-3 px-4">Plaza / Prestación Servicio</th>
                   <th className="py-3 px-4">Juzgado Solicitante</th>
-                  <th className="py-3 px-4">Labor Pericial</th>
+                  <th className="py-3 px-4">Labor / Diligencia</th>
                   <th className="py-3 px-4">Estado</th>
-                  <th className="py-3 px-4">Elevación</th>
+                  <th className="py-3 px-4">Fecha / Elevación</th>
                   <th className="py-3 px-4 text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredList.map((exp) => {
-                  let custom: ExpedienteCustomFields = {};
-                  try {
-                    custom = exp.customFieldsJson ? JSON.parse(exp.customFieldsJson) : {};
-                  } catch {
-                    // ignore
-                  }
-
-                  const isDelivered = custom.condicionElevacion === 'Entregado' || exp.estado === 'Elevado';
-
+                {filteredList.map((item) => {
+                  const exp = item.expediente;
                   return (
-                    <tr key={exp.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <tr key={item.key} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                       <td className="py-3 px-4 font-mono font-bold text-sky-900 dark:text-sky-300 whitespace-nowrap">
-                        {custom.isFaltaOficio ? `FO-${exp.nroExpediente}` : `N° ${exp.nroExpediente}/${exp.anio}`}
+                        {item.actuacionLabel}
                         <div className="text-[10px] text-slate-400 font-normal">
-                          {custom.oficioOrigen || exp.tipoOficio}
+                          {item.subLabel}
                         </div>
                       </td>
 
                       <td className="py-3 px-4">
                         <div className="font-bold text-slate-900 dark:text-white">
-                          {custom.ppiJerarquia} {custom.ppiApellidoNombre || 'Sin asignar'}
+                          {item.jerarquia} {item.apellidoNombre}
                         </div>
-                        {custom.ppiDni && (
+                        {item.dni && (
                           <div className="text-[10px] text-slate-500 font-mono">
-                            DNI: {custom.ppiDni}
+                            DNI: {item.dni}
                           </div>
                         )}
                       </td>
 
                       <td className="py-3 px-4 font-mono font-bold text-indigo-700 dark:text-indigo-400">
-                        {custom.ppiPlaza || 'S/P'}
+                        {item.plazaOrServicioValue}
                       </td>
 
                       <td className="py-3 px-4 max-w-xs truncate text-slate-700 dark:text-slate-300">
-                        {exp.juzgado}
+                        {item.juzgado}
                       </td>
 
                       <td className="py-3 px-4 font-semibold text-teal-700 dark:text-teal-400">
-                        {exp.tipoRequerimiento}
+                        {item.requerimientoOrDiligencia}
                       </td>
 
                       <td className="py-3 px-4">
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          exp.estado === 'Elevado'
+                          item.source === 'DENUNCIA'
+                            ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300'
+                            : item.estado === 'Elevado'
                             ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                            : exp.estado === 'Diligenciado'
+                            : item.estado === 'Diligenciado'
                             ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
                             : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                         }`}>
-                          {exp.estado}
+                          {item.estado}
                         </span>
                       </td>
 
                       <td className="py-3 px-4">
-                        {isDelivered ? (
+                        {item.source === 'DENUNCIA' ? (
+                          <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">{item.fecha}</span>
+                        ) : item.isDelivered ? (
                           <span className="text-emerald-700 dark:text-emerald-400 font-bold text-[11px] flex items-center gap-1">
                             <CheckCircle className="w-3 h-3" />
-                            {exp.fechaElevacion || 'Elevado'}
+                            {item.fechaElevacion || 'Elevado'}
                           </span>
                         ) : (
                           <span className="text-amber-600 dark:text-amber-400 text-[11px]">
@@ -952,13 +1056,19 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
-                            onClick={() => setViewingDetailCase(exp)}
+                            onClick={() => {
+                              if (item.source === 'EXPEDIENTE' && exp) {
+                                setViewingDetailCase(exp);
+                              } else if (item.denuncia && item.denunciadoPpi) {
+                                setViewingDetailDenuncia({ denuncia: item.denuncia, officer: item.denunciadoPpi });
+                              }
+                            }}
                             className="p-1.5 text-slate-500 hover:text-sky-600 rounded-lg hover:bg-sky-50 dark:hover:bg-sky-950"
                             title="Ver Ficha Detallada"
                           >
                             <Eye className="w-4 h-4" />
                           </button>
-                          {perms.canEdit && (
+                          {item.source === 'EXPEDIENTE' && exp && perms.canEdit && (
                             <button
                               onClick={() => {
                                 setEditingExpediente(exp);
@@ -968,6 +1078,15 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
                               title="Editar Causa"
                             >
                               <Edit className="w-4 h-4" />
+                            </button>
+                          )}
+                          {item.source === 'DENUNCIA' && onNavigate && (
+                            <button
+                              onClick={() => onNavigate('denuncias')}
+                              className="p-1.5 text-slate-500 hover:text-indigo-600 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-950"
+                              title="Abrir en Denuncias y Expedientes"
+                            >
+                              <ChevronRight className="w-4 h-4" />
                             </button>
                           )}
                         </div>
@@ -1082,6 +1201,102 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
                 </div>
               );
             })()}
+          </div>
+        </div>
+      )}
+
+      {/* Detail Modal for Denuncia-sourced PPI */}
+      {viewingDetailDenuncia && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="w-5 h-5 text-indigo-600" />
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  {viewingDetailDenuncia.denuncia.tipoDiligencia} N° {viewingDetailDenuncia.denuncia.nroActuacion}/{viewingDetailDenuncia.denuncia.anio} {viewingDetailDenuncia.denuncia.letras}
+                </h3>
+              </div>
+              <button
+                onClick={() => setViewingDetailDenuncia(null)}
+                className="p-1 text-slate-400 hover:text-slate-200 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div className="p-4 bg-sky-50 dark:bg-sky-950/40 rounded-xl border border-sky-200 dark:border-sky-800 space-y-2">
+                <span className="text-[10px] font-bold uppercase text-sky-900 dark:text-sky-300">
+                  Personal Policial Involucrado (Desde Denuncias y Expedientes)
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 font-semibold">
+                  <div>
+                    <span className="text-slate-400 block text-[10px]">Jerarquía:</span>
+                    <span className="text-slate-800 dark:text-slate-200">{viewingDetailDenuncia.officer.jerarquia || '-'}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block text-[10px]">Prestación de Servicio:</span>
+                    <span className="text-indigo-700 dark:text-indigo-400 font-bold">{viewingDetailDenuncia.officer.prestacionServicio || '-'}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block text-[10px]">Apellido y Nombre:</span>
+                    <span className="text-slate-800 dark:text-slate-200">
+                      {viewingDetailDenuncia.officer.autoresDesconocidos
+                        ? 'Autores Desconocidos'
+                        : [viewingDetailDenuncia.officer.apellido, viewingDetailDenuncia.officer.nombre].filter(Boolean).join(', ') || '-'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block text-[10px]">DNI:</span>
+                    <span className="font-mono text-slate-800 dark:text-slate-200">{viewingDetailDenuncia.officer.dni || 'S/D'}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div>
+                  <span className="text-slate-400 block text-[10px]">Juzgado:</span>
+                  <span className="font-semibold">{viewingDetailDenuncia.denuncia.juzgado}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10px]">Fecha:</span>
+                  <span className="font-mono font-semibold">{viewingDetailDenuncia.denuncia.fecha}</span>
+                </div>
+                {viewingDetailDenuncia.denuncia.tipoDiligencia === 'Sumario de Prevención' && viewingDetailDenuncia.denuncia.caratula && (
+                  <div className="sm:col-span-2">
+                    <span className="text-slate-400 block text-[10px]">Carátula:</span>
+                    <span className="font-semibold">{viewingDetailDenuncia.denuncia.caratula}</span>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <span className="text-slate-400 block text-[10px] mb-1 font-bold">Resumen del Hecho:</span>
+                <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 whitespace-pre-wrap text-[11px]">
+                  {viewingDetailDenuncia.denuncia.resumen || 'Sin resumen consignado.'}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+                {onNavigate && (
+                  <button
+                    onClick={() => {
+                      setViewingDetailDenuncia(null);
+                      onNavigate('denuncias');
+                    }}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl"
+                  >
+                    Abrir en Denuncias
+                  </button>
+                )}
+                <button
+                  onClick={() => setViewingDetailDenuncia(null)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-xl"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

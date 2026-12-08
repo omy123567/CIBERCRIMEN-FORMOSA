@@ -19,7 +19,8 @@ import {
   FolioRegistro,
   CustomRoleDefinition,
   AuditCategory,
-  TwoFactorStatusResponse
+  TwoFactorStatusResponse,
+  DenunciaRegistro
 } from '../types/sgp';
 import { initialSgpBackup, initialInstitutionalConfig } from './sgpInitialData';
 
@@ -157,6 +158,7 @@ export class SisPolDatabase extends Dexie {
   seriesNumerario!: Table<NumerarioSerie, number>;
   foliosNumerario!: Table<FolioRegistro, number>;
   customRoles!: Table<CustomRoleDefinition, number>;
+  denuncias!: Table<DenunciaRegistro, number>;
 
   constructor() {
     super('SisPolDB_Formosa');
@@ -245,6 +247,27 @@ export class SisPolDatabase extends Dexie {
       seriesNumerario: '++id, nombre, prefijo, anio, delegacionId',
       foliosNumerario: '++id, serieId, numero, rangoId, delegacionId, fecha, destinatario, tipoDocumento',
       customRoles: '++id, &nombre, canDelete'
+    });
+
+    this.version(6).stores({
+      expedientes: '++id, anio, nroExpediente, estado, tipoRequerimiento, juzgado, fechaIngreso, fechaVencimiento, delegacionId',
+      personal: '++id, jerarquia, apellidoNombre, dni, grupo, disponible, delegacionId',
+      moviles: '++id, identificador, dominio, condicion, delegacionId',
+      reparaciones: '++id, movilId, fecha, delegacionId',
+      recargos: '++id, personalId, fecha, delegacionId',
+      charlas: '++id, fecha, localidad, delegacionId',
+      licencias: '++id, personalId, anioPeriodo, tipoLicencia, delegacionId',
+      personas: '++id, dni, apellidoNombre, delegacionId',
+      dynamicCatalogs: '++id, category, value, delegacionId',
+      dynamicFields: '++id, entity, fieldKey',
+      attachments: 'key, mimeType, name, updatedAt',
+      settings: 'key',
+      users: '++id, &username, email, rol, delegacionId',
+      delegaciones: '++id, &codigo, nombre',
+      seriesNumerario: '++id, nombre, prefijo, anio, delegacionId',
+      foliosNumerario: '++id, serieId, numero, rangoId, delegacionId, fecha, destinatario, tipoDocumento',
+      customRoles: '++id, &nombre, canDelete',
+      denuncias: '++id, fecha, tipoDiligencia, nroActuacion, anio, letras, juzgado, hasPpi, delegacionId'
     });
   }
 }
@@ -335,6 +358,7 @@ class SgpManager {
 
       await db.transaction('rw', [
         db.expedientes,
+        db.denuncias,
         db.personal,
         db.moviles,
         db.reparaciones,
@@ -351,6 +375,10 @@ class SgpManager {
         if (data.expedientes && Array.isArray(data.expedientes)) {
           await db.expedientes.clear();
           await db.expedientes.bulkAdd(data.expedientes);
+        }
+        if (data.denuncias && Array.isArray(data.denuncias)) {
+          await db.denuncias.clear();
+          await db.denuncias.bulkAdd(data.denuncias);
         }
         if (data.personal && Array.isArray(data.personal)) {
           await db.personal.clear();
@@ -467,6 +495,17 @@ class SgpManager {
     });
     db.expedientes.hook('deleting', (primKey) => {
       sendMutation(`/api/expedientes/${primKey}`, 'DELETE');
+    });
+
+    // Denuncias y Expedientes Judiciales
+    db.denuncias.hook('creating', (primKey, obj) => {
+      sendMutation('/api/denuncias', 'POST', { ...obj, id: primKey || obj.id });
+    });
+    db.denuncias.hook('updating', (modifications, primKey, obj) => {
+      sendMutation(`/api/denuncias/${primKey}`, 'PUT', { ...obj, ...modifications, id: primKey });
+    });
+    db.denuncias.hook('deleting', (primKey) => {
+      sendMutation(`/api/denuncias/${primKey}`, 'DELETE');
     });
 
     // Personal
@@ -649,6 +688,7 @@ class SgpManager {
       'dashboard',
       'tareas',
       'expedientes',
+      'denuncias',
       'numerario',
       'ppi',
       'personas',
@@ -713,7 +753,7 @@ class SgpManager {
         readOnly: false,
         canExport: true,
         canResetCounters: false,
-        allowedModules: ['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
+        allowedModules: ['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
         allowedDelegacionIds: [1],
         canAdminModules: false
       },
@@ -1438,6 +1478,7 @@ class SgpManager {
     await this.initialize();
     const personal = await db.personal.toArray();
     const expedientes = await db.expedientes.toArray();
+    const denuncias = await db.denuncias.toArray();
     const dynamicFields = await db.dynamicFields.toArray();
     const dynamicCatalogs = await db.dynamicCatalogs.toArray();
     const recargos = await db.recargos.toArray();
@@ -1450,6 +1491,7 @@ class SgpManager {
     return {
       personal,
       expedientes,
+      denuncias,
       dynamicFields,
       dynamicCatalogs,
       recargos,
@@ -1469,6 +1511,7 @@ class SgpManager {
 
     await db.transaction('rw', [
       db.expedientes,
+      db.denuncias,
       db.personal,
       db.moviles,
       db.reparaciones,
@@ -1481,6 +1524,7 @@ class SgpManager {
     ], async () => {
       await db.personal.clear();
       await db.expedientes.clear();
+      await db.denuncias.clear();
       await db.moviles.clear();
       await db.reparaciones.clear();
       await db.recargos.clear();
@@ -1492,6 +1536,7 @@ class SgpManager {
 
       if (data.personal?.length) await db.personal.bulkAdd(data.personal);
       if (data.expedientes?.length) await db.expedientes.bulkAdd(data.expedientes);
+      if (data.denuncias?.length) await db.denuncias.bulkAdd(data.denuncias);
       if (data.moviles?.length) await db.moviles.bulkAdd(data.moviles);
       if (data.reparaciones?.length) await db.reparaciones.bulkAdd(data.reparaciones);
       if (data.recargos?.length) await db.recargos.bulkAdd(data.recargos);
@@ -1510,6 +1555,7 @@ class SgpManager {
     options?: {
       clearPersonal?: boolean;
       clearExpedientes?: boolean;
+      clearDenuncias?: boolean;
       clearFolios?: boolean;
       clearPersonas?: boolean;
       clearMoviles?: boolean;
@@ -1527,6 +1573,7 @@ class SgpManager {
     const opts = {
       clearPersonal: true,
       clearExpedientes: true,
+      clearDenuncias: true,
       clearFolios: true,
       clearPersonas: true,
       clearMoviles: true,
@@ -1558,6 +1605,7 @@ class SgpManager {
     try {
       await db.transaction('rw', [
         db.expedientes,
+        db.denuncias,
         db.personal,
         db.moviles,
         db.reparaciones,
@@ -1571,6 +1619,7 @@ class SgpManager {
         db.dynamicFields
       ], async () => {
         if (opts.clearExpedientes) await db.expedientes.clear();
+        if (opts.clearDenuncias) await db.denuncias.clear();
         if (opts.clearPersonal) await db.personal.clear();
         if (opts.clearMoviles) await db.moviles.clear();
         if (opts.clearReparaciones) await db.reparaciones.clear();
@@ -1984,7 +2033,7 @@ class SgpManager {
           readOnly: true,
           canExport: true,
           canResetCounters: false,
-          allowedModules: ['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
+          allowedModules: ['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
           allDelegacionesAccess: false,
           canAdminModules: false,
           isSystem: true
@@ -1999,7 +2048,7 @@ class SgpManager {
           readOnly: false,
           canExport: true,
           canResetCounters: false,
-          allowedModules: ['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
+          allowedModules: ['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
           allDelegacionesAccess: false,
           canAdminModules: false,
           isSystem: true
@@ -2014,7 +2063,7 @@ class SgpManager {
           readOnly: false,
           canExport: true,
           canResetCounters: false,
-          allowedModules: ['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
+          allowedModules: ['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
           allDelegacionesAccess: false,
           canAdminModules: false,
           isSystem: true
@@ -2029,7 +2078,7 @@ class SgpManager {
           readOnly: false,
           canExport: true,
           canResetCounters: false,
-          allowedModules: ['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'charlas'],
+          allowedModules: ['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'charlas'],
           allDelegacionesAccess: false,
           canAdminModules: false,
           isSystem: false
@@ -2044,7 +2093,7 @@ class SgpManager {
           readOnly: false,
           canExport: true,
           canResetCounters: true,
-          allowedModules: ['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
+          allowedModules: ['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
           allDelegacionesAccess: false,
           canAdminModules: false,
           isSystem: false
@@ -2059,7 +2108,7 @@ class SgpManager {
           readOnly: true,
           canExport: true,
           canResetCounters: false,
-          allowedModules: ['dashboard', 'tareas', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
+          allowedModules: ['dashboard', 'tareas', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
           allDelegacionesAccess: true,
           canAdminModules: false,
           isSystem: false
@@ -2074,7 +2123,7 @@ class SgpManager {
           readOnly: false,
           canExport: true,
           canResetCounters: true,
-          allowedModules: ['dashboard', 'tareas', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas', 'membrete', 'catalogos', 'respaldos', 'usuarios'],
+          allowedModules: ['dashboard', 'tareas', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas', 'membrete', 'catalogos', 'respaldos', 'usuarios'],
           allDelegacionesAccess: false,
           canAdminModules: true,
           isSystem: true
@@ -2089,7 +2138,7 @@ class SgpManager {
           readOnly: false,
           canExport: true,
           canResetCounters: true,
-          allowedModules: ['dashboard', 'tareas', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas', 'membrete', 'catalogos', 'respaldos', 'usuarios', 'modulos', 'auditoria'],
+          allowedModules: ['dashboard', 'tareas', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas', 'membrete', 'catalogos', 'respaldos', 'usuarios', 'modulos', 'auditoria'],
           allDelegacionesAccess: true,
           canAdminModules: true,
           isSystem: true

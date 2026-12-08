@@ -38,6 +38,7 @@ const AVAILABLE_MODULES = [
   { id: 'dashboard', label: 'Dashboard Ejecutivo', category: 'General', superuserOnly: false },
   { id: 'tareas', label: 'Tareas Realizadas y Auditoría', category: 'Operativo', superuserOnly: false },
   { id: 'expedientes', label: 'Expedientes & Evidencias', category: 'Judicial', superuserOnly: false },
+  { id: 'denuncias', label: 'Denuncias y Expedientes', category: 'Judicial', superuserOnly: false },
   { id: 'numerario', label: 'Numerario & Control de Folios', category: 'Oficial', superuserOnly: false },
   { id: 'ppi', label: 'Causas PPI (Policial)', category: 'Judicial', superuserOnly: false },
   { id: 'personas', label: 'Personas (Evidencias)', category: 'Investigación', superuserOnly: false },
@@ -134,6 +135,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
   const [allowedModules, setAllowedModules] = useState<string[]>([
     'dashboard',
     'expedientes',
+    'denuncias',
     'numerario',
     'ppi',
     'personas',
@@ -165,6 +167,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
   const [roleAllowedModules, setRoleAllowedModules] = useState<string[]>([
     'dashboard',
     'expedientes',
+    'denuncias',
     'numerario',
     'ppi',
     'personas'
@@ -342,7 +345,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanResetCounters(false);
       setCanChangeUserPasswords(false);
       setCanManageUser2FA(false);
-      setAllowedModules(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
+      setAllowedModules(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
       setAllowedDelegacionIds([delegacionId]);
       setCanAdminModules(false);
     } else if (newRoleName === 'Cargador de Datos') {
@@ -354,7 +357,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanResetCounters(false);
       setCanChangeUserPasswords(false);
       setCanManageUser2FA(false);
-      setAllowedModules(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
+      setAllowedModules(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
       setAllowedDelegacionIds([delegacionId]);
       setCanAdminModules(false);
     } else if (newRoleName === 'Auditor') {
@@ -366,7 +369,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanResetCounters(false);
       setCanChangeUserPasswords(false);
       setCanManageUser2FA(false);
-      setAllowedModules(['dashboard', 'tareas', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
+      setAllowedModules(['dashboard', 'tareas', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
       setAllowedDelegacionIds(delegaciones.map(d => d.id!));
       setCanAdminModules(false);
     } else if (newRoleName === 'Jefe de Turno') {
@@ -378,7 +381,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanResetCounters(true);
       setCanChangeUserPasswords(false);
       setCanManageUser2FA(false);
-      setAllowedModules(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
+      setAllowedModules(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
       setAllowedDelegacionIds([delegacionId]);
       setCanAdminModules(false);
     } else {
@@ -390,7 +393,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanResetCounters(false);
       setCanChangeUserPasswords(false);
       setCanManageUser2FA(false);
-      setAllowedModules(['dashboard', 'expedientes', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
+      setAllowedModules(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
       setAllowedDelegacionIds([delegacionId]);
       setCanAdminModules(false);
     }
@@ -421,6 +424,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     setAllowedModules([
       'dashboard',
       'expedientes',
+      'denuncias',
       'numerario',
       'ppi',
       'personas',
@@ -590,6 +594,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     setRoleAllowedModules([
       'dashboard',
       'expedientes',
+      'denuncias',
       'numerario',
       'ppi',
       'personas'

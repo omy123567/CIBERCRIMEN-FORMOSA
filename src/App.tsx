@@ -4,6 +4,7 @@ import { Sidebar } from './components/common/Sidebar';
 import { ExecutiveDashboard } from './components/dashboard/ExecutiveDashboard';
 import { ExpedientesModule } from './components/expedientes/ExpedientesModule';
 import { ExpedienteFormModal } from './components/expedientes/ExpedienteFormModal';
+import { DenunciasModule } from './components/denuncias/DenunciasModule';
 import { PersonalModule } from './components/personal/PersonalModule';
 import { LicenciasModule } from './components/licencias/LicenciasModule';
 import { MovilesModule } from './components/moviles/MovilesModule';
@@ -132,6 +133,7 @@ export default function App() {
   const [allData, setAllData] = useState<SgpBackupData>({
     personal: [],
     expedientes: [],
+    denuncias: [],
     dynamicFields: [],
     dynamicCatalogs: [],
     recargos: [],
@@ -362,6 +364,7 @@ export default function App() {
   const filteredData = useMemo(() => {
     return {
       expedientes: allData.expedientes.filter((e) => (e.delegacionId || 1) === activeDelegacionId),
+      denuncias: (allData.denuncias || []).filter((d) => (d.delegacionId || 1) === activeDelegacionId),
       personal: allData.personal.filter((p) => (p.delegacionId || 1) === activeDelegacionId),
       moviles: allData.moviles.filter((m) => (m.delegacionId || 1) === activeDelegacionId),
       reparaciones: allData.reparaciones.filter((r) => (r.delegacionId || 1) === activeDelegacionId),
@@ -491,17 +494,24 @@ export default function App() {
     filteredData.reparaciones.length +
     foliosCount;
 
+  const ppiExpedientesCount = filteredData.expedientes.filter((e) => {
+    try {
+      return JSON.parse(e.customFieldsJson).isPPI;
+    } catch {
+      return false;
+    }
+  }).length;
+  const ppiDenunciasCount = filteredData.denuncias.reduce(
+    (acc, d) => acc + (d.denunciados || []).filter((x) => x.esPersonalPolicial).length,
+    0
+  );
+
   const counts = {
     tareas: totalTareasCount,
     expedientes: filteredData.expedientes.length,
+    denuncias: filteredData.denuncias.length,
     numerario: foliosCount,
-    ppi: filteredData.expedientes.filter((e) => {
-      try {
-        return JSON.parse(e.customFieldsJson).isPPI;
-      } catch {
-        return false;
-      }
-    }).length,
+    ppi: ppiExpedientesCount + ppiDenunciasCount,
     personas: filteredData.personas?.length || 0,
     personal: filteredData.personal.length,
     licencias: filteredData.licencias.length,
@@ -579,6 +589,7 @@ export default function App() {
           {currentModule === 'dashboard' && (
             <ExecutiveDashboard
               expedientes={filteredData.expedientes}
+              denuncias={filteredData.denuncias}
               personalList={filteredData.personal}
               moviles={filteredData.moviles}
               reparaciones={filteredData.reparaciones}
@@ -620,6 +631,21 @@ export default function App() {
             />
           )}
 
+          {currentModule === 'denuncias' && (
+            <DenunciasModule
+              denuncias={filteredData.denuncias}
+              catalogs={filteredData.dynamicCatalogs}
+              delegaciones={delegaciones}
+              activeDelegacionId={activeDelegacionId}
+              perms={{
+                canCreate: perms.canCreate && !perms.readOnly,
+                canEdit: perms.canEdit && !perms.readOnly,
+                canDelete: perms.canDelete && !perms.readOnly,
+                canExport: perms.canExport
+              }}
+            />
+          )}
+
           {currentModule === 'numerario' && (
             <NumerarioModule
               currentUser={currentUser}
@@ -632,6 +658,7 @@ export default function App() {
           {currentModule === 'ppi' && (
             <PpiModule
               expedientes={filteredData.expedientes}
+              denuncias={filteredData.denuncias}
               personalList={filteredData.personal}
               catalogs={filteredData.dynamicCatalogs}
               institutionalConfig={institutionalConfig}
@@ -645,6 +672,7 @@ export default function App() {
             <PersonasModule
               personas={filteredData.personas || []}
               expedientes={filteredData.expedientes}
+              denuncias={filteredData.denuncias}
               delegacionId={activeDelegacionId}
               onNavigate={(mod) => setCurrentModule(mod)}
               onRefresh={refreshData}
@@ -757,6 +785,7 @@ export default function App() {
             'dashboard',
             'tareas',
             'expedientes',
+            'denuncias',
             'numerario',
             'ppi',
             'personas',

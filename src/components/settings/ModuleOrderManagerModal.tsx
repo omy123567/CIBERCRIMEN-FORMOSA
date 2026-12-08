@@ -35,7 +35,8 @@ import {
   Trash2,
   FolderPlus,
   Edit3,
-  History
+  History,
+  Scale
 } from 'lucide-react';
 import { NavModuleItem } from '../../types/sgp';
 
@@ -43,8 +44,9 @@ export const DEFAULT_NAV_MODULES: NavModuleItem[] = [
   { id: 'dashboard', label: 'Dashboard Ejecutivo', iconName: 'BarChart3', order: 1, enabled: true, parentModuleId: null },
   { id: 'tareas', label: 'Tareas Realizadas', iconName: 'ClipboardCheck', order: 2, enabled: true, parentModuleId: null },
   { id: 'expedientes', label: 'Expedientes & Evidencias', iconName: 'FileText', order: 3, enabled: true, parentModuleId: null },
-  { id: 'ppi', label: 'Causas PPI (Policial)', iconName: 'ShieldAlert', order: 4, enabled: true, parentModuleId: 'expedientes' },
-  { id: 'personas', label: 'Personas (Evidencias)', iconName: 'UserCheck', order: 5, enabled: true, parentModuleId: 'expedientes' },
+  { id: 'denuncias', label: 'Denuncias y Expedientes', iconName: 'Scale', order: 4, enabled: true, parentModuleId: null },
+  { id: 'ppi', label: 'Causas PPI (Policial)', iconName: 'ShieldAlert', order: 5, enabled: true, parentModuleId: 'expedientes' },
+  { id: 'personas', label: 'Personas (Evidencias)', iconName: 'UserCheck', order: 6, enabled: true, parentModuleId: 'expedientes' },
   { id: 'numerario', label: 'Numerario & Folios', iconName: 'Hash', order: 6, enabled: true, parentModuleId: null },
   { id: 'personal', label: 'Personal & Legajos', iconName: 'Users', order: 7, enabled: true, parentModuleId: null },
   { id: 'licencias', label: 'Licencias & Cuatrienio', iconName: 'Calendar', order: 8, enabled: true, parentModuleId: 'personal' },
@@ -62,6 +64,7 @@ const MODULE_ICON_MAP: Record<string, React.FC<{ className?: string }>> = {
   dashboard: BarChart3,
   tareas: ClipboardCheck,
   expedientes: FileText,
+  denuncias: Scale,
   ppi: ShieldAlert,
   personas: UserCheck,
   numerario: Hash,
@@ -94,7 +97,8 @@ const MODULE_ICON_MAP: Record<string, React.FC<{ className?: string }>> = {
   Archive: Archive,
   Hash: Hash,
   Users: Users,
-  Layers: Layers
+  Layers: Layers,
+  Scale: Scale
 };
 
 export function getNavModuleIcon(item: NavModuleItem): React.FC<{ className?: string }> {
@@ -108,6 +112,7 @@ const MODULE_COLOR_MAP: Record<string, { bg: string; text: string; ring: string 
   dashboard: { bg: 'bg-blue-600/15', text: 'text-blue-600 dark:text-blue-400', ring: 'ring-blue-500/20' },
   tareas: { bg: 'bg-teal-600/15', text: 'text-teal-600 dark:text-teal-400', ring: 'ring-teal-500/20' },
   expedientes: { bg: 'bg-indigo-600/15', text: 'text-indigo-600 dark:text-indigo-400', ring: 'ring-indigo-500/20' },
+  denuncias: { bg: 'bg-blue-600/15', text: 'text-blue-600 dark:text-blue-400', ring: 'ring-blue-500/20' },
   ppi: { bg: 'bg-sky-600/15', text: 'text-sky-600 dark:text-sky-400', ring: 'ring-sky-500/20' },
   personas: { bg: 'bg-cyan-600/15', text: 'text-cyan-600 dark:text-cyan-400', ring: 'ring-cyan-500/20' },
   numerario: { bg: 'bg-purple-600/15', text: 'text-purple-600 dark:text-purple-400', ring: 'ring-purple-500/20' },
@@ -135,6 +140,10 @@ const ensureBuiltInModules = (source: NavModuleItem[]): NavModuleItem[] => {
   const base = source.length > 0 ? [...source] : [...DEFAULT_NAV_MODULES];
   if (!base.some(m => m.id === 'tareas')) {
     base.splice(1, 0, { id: 'tareas', label: 'Tareas Realizadas', iconName: 'ClipboardCheck', order: 2, enabled: true, parentModuleId: null });
+  }
+  if (!base.some(m => m.id === 'denuncias')) {
+    const expIdx = base.findIndex(m => m.id === 'expedientes');
+    base.splice(expIdx >= 0 ? expIdx + 1 : 3, 0, { id: 'denuncias', label: 'Denuncias y Expedientes', iconName: 'Scale', order: 4, enabled: true, parentModuleId: null });
   }
   if (!base.some(m => m.id === 'auditoria')) {
     base.push({ id: 'auditoria', label: 'Auditoría y Trazabilidad', iconName: 'History', order: base.length + 1, enabled: true, parentModuleId: null });

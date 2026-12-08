@@ -1,0 +1,842 @@
+import React, { useState, useMemo } from 'react';
+import {
+  Plus,
+  Search,
+  Filter,
+  Eye,
+  Edit3,
+  Trash2,
+  Download,
+  Scale,
+  FileText,
+  ShieldAlert,
+  X,
+  UserCheck,
+  UserX,
+  RotateCcw
+} from 'lucide-react';
+import {
+  DenunciaRegistro,
+  DynamicCatalog,
+  SisPolDelegacion
+} from '../../types/sgp';
+import { db, sgpManager } from '../../db/dexieDb';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { DenunciaFormModal } from './DenunciaFormModal';
+
+interface DenunciasModuleProps {
+  denuncias: DenunciaRegistro[];
+  catalogs: DynamicCatalog[];
+  delegaciones: SisPolDelegacion[];
+  activeDelegacionId: number;
+  perms: {
+    canCreate: boolean;
+    canEdit: boolean;
+    canDelete: boolean;
+    canExport: boolean;
+  };
+}
+
+type TipoTab = 'TODOS' | 'Sumario de Prevención' | 'Expediente Judicial';
+
+export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
+  denuncias,
+  catalogs,
+  delegaciones,
+  activeDelegacionId,
+  perms
+}) => {
+  const [tipoTab, setTipoTab] = useState<TipoTab>('TODOS');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [showFilters, setShowFilters] = useState(false);
+  const [juzgadoFilter, setJuzgadoFilter] = useState('TODOS');
+  const [anioFilter, setAnioFilter] = useState('TODOS');
+  const [ppiFilter, setPpiFilter] = useState<'TODOS' | 'CON_PPI' | 'SIN_PPI'>('TODOS');
+  const [autoresFilter, setAutoresFilter] = useState<'TODOS' | 'CONOCIDOS' | 'DESCONOCIDOS'>('TODOS');
+
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<DenunciaRegistro | null>(null);
+  const [detailItem, setDetailItem] = useState<DenunciaRegistro | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DenunciaRegistro | null>(null);
+
+  const delegacionMap = useMemo(() => {
+    const map = new Map<number, SisPolDelegacion>();
+    delegaciones.forEach((d) => {
+      if (d.id) map.set(d.id, d);
+    });
+    return map;
+  }, [delegaciones]);
+
+  const juzgadoOptions = useMemo(() => {
+    const set = new Set<string>();
+    denuncias.forEach((d) => {
+      if (d.juzgado?.trim()) set.add(d.juzgado.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [denuncias]);
+
+  const anioOptions = useMemo(() => {
+    const set = new Set<string>();
+    denuncias.forEach((d) => {
+      if (d.anio?.trim()) set.add(d.anio.trim());
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [denuncias]);
+
+  const counts = useMemo(() => {
+    let sumarios = 0;
+    let expedientesJud = 0;
+    let conPpi = 0;
+    for (const d of denuncias) {
+      if (d.tipoDiligencia === 'Expediente Judicial') expedientesJud++;
+      else sumarios++;
+      if (d.hasPpi || d.denunciados?.some((x) => x.esPersonalPolicial)) conPpi++;
+    }
+    return { total: denuncias.length, sumarios, expedientesJud, conPpi };
+  }, [denuncias]);
+
+  const filteredList = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return denuncias.filter((item) => {
+      if (tipoTab !== 'TODOS' && item.tipoDiligencia !== tipoTab) return false;
+      if (juzgadoFilter !== 'TODOS' && (item.juzgado || '').trim() !== juzgadoFilter) return false;
+      if (anioFilter !== 'TODOS' && (item.anio || '').trim() !== anioFilter) return false;
+
+      const itemHasPpi = Boolean(item.hasPpi || item.denunciados?.some((d) => d.esPersonalPolicial));
+      if (ppiFilter === 'CON_PPI' && !itemHasPpi) return false;
+      if (ppiFilter === 'SIN_PPI' && itemHasPpi) return false;
+
+      const hasDesconocidos = Boolean(item.denunciados?.some((d) => d.autoresDesconocidos));
+      const hasIdentificados = Boolean(item.denunciados?.some((d) => !d.autoresDesconocidos));
+      if (autoresFilter === 'DESCONOCIDOS' && !hasDesconocidos) return false;
+      if (autoresFilter === 'CONOCIDOS' && !hasIdentificados) return false;
+
+      if (!q) return true;
+
+      const denText = [
+        item.denunciante?.apellido,
+        item.denunciante?.nombre,
+        item.denunciante?.dni,
+        item.denunciante?.ocupacion,
+        item.denunciante?.domicilio
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+
+      const denunciadosText = (item.denunciados || [])
+        .map((d) =>
+          d.autoresDesconocidos
+            ? 'autores desconocidos'
+            : `${d.apellido} ${d.nombre} ${d.dni} ${d.ocupacion} ${d.domicilio} ${d.jerarquia || ''} ${d.prestacionServicio || ''}`
+        )
+        .join(' ')
+        .toLowerCase();
+
+      const haystack = [
+        item.fecha,
+        item.tipoDiligencia,
+        item.nroActuacion,
+        item.anio,
+        `${item.nroActuacion}/${item.anio}`,
+        item.letras,
+        item.tipoDiligencia === 'Sumario de Prevención' ? item.caratula : '',
+        item.juzgado,
+        item.resumen,
+        denText,
+        denunciadosText
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+
+      return haystack.includes(q);
+    });
+  }, [denuncias, tipoTab, searchTerm, juzgadoFilter, anioFilter, ppiFilter, autoresFilter]);
+
+  const hasActiveFilters =
+    searchTerm.trim() !== '' ||
+    juzgadoFilter !== 'TODOS' ||
+    anioFilter !== 'TODOS' ||
+    ppiFilter !== 'TODOS' ||
+    autoresFilter !== 'TODOS' ||
+    tipoTab !== 'TODOS';
+
+  const resetFilters = () => {
+    setTipoTab('TODOS');
+    setSearchTerm('');
+    setJuzgadoFilter('TODOS');
+    setAnioFilter('TODOS');
+    setPpiFilter('TODOS');
+    setAutoresFilter('TODOS');
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget?.id) return;
+    await db.denuncias.delete(deleteTarget.id);
+    if (detailItem?.id === deleteTarget.id) setDetailItem(null);
+    sgpManager.notify();
+  };
+
+  const handleExportCsv = () => {
+    if (!perms.canExport || filteredList.length === 0) return;
+    const headers = [
+      'Fecha',
+      'Tipo de Diligencia',
+      'N°',
+      'Año',
+      'Letras',
+      'Carátula',
+      'Juzgado',
+      'Denunciante',
+      'DNI Denunciante',
+      'Ocupación Denunciante',
+      'Domicilio Denunciante',
+      'Denunciados',
+      'Personal Policial (PPI)',
+      'Resumen'
+    ];
+    const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = filteredList.map((item) => {
+      const denuncianteStr = [item.denunciante?.apellido, item.denunciante?.nombre].filter(Boolean).join(', ');
+      const denunciadosStr = (item.denunciados || [])
+        .map((d) => {
+          if (d.autoresDesconocidos) return 'Autores Desconocidos';
+          const base = `${[d.apellido, d.nombre].filter(Boolean).join(', ')}${d.dni ? ` (DNI ${d.dni})` : ''}`;
+          return d.esPersonalPolicial ? `${base} [PPI: ${d.jerarquia || ''} - ${d.prestacionServicio || ''}]` : base;
+        })
+        .join(' | ');
+      const hasPpi = item.hasPpi || item.denunciados?.some((d) => d.esPersonalPolicial) ? 'Sí' : 'No';
+      return [
+        item.fecha,
+        item.tipoDiligencia,
+        item.nroActuacion,
+        item.anio,
+        item.letras,
+        item.tipoDiligencia === 'Expediente Judicial' ? '' : item.caratula,
+        item.juzgado,
+        denuncianteStr,
+        item.denunciante?.dni || '',
+        item.denunciante?.ocupacion || '',
+        item.denunciante?.domicilio || '',
+        denunciadosStr,
+        hasPpi,
+        item.resumen
+      ]
+        .map(esc)
+        .join(';');
+    });
+    const csv = '\uFEFF' + [headers.map(esc).join(';'), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `denuncias_y_expedientes_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-5 max-w-full overflow-x-hidden">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+            Denuncias y Expedientes
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+            Registro discriminado de Sumarios de Prevención y Expedientes Judiciales con derivación automática a Personas y Causas PPI
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {perms.canExport && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filteredList.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+            >
+              <Download className="w-4 h-4" />
+              Exportar CSV
+            </button>
+          )}
+          {perms.canCreate && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingItem(null);
+                setIsFormOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              Nuevo Registro
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Actuaciones</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {counts.total}
+          </div>
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Sumarios de Prevención</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
+            {counts.sumarios}
+          </div>
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Expedientes Judiciales</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
+            {counts.expedientesJud}
+          </div>
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Con Personal Policial (PPI)</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+            {counts.conPpi}
+          </div>
+        </div>
+      </div>
+
+      {/* Discrimination Tabs & Search Bar */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          {/* Segmented Discrimination Control */}
+          <div className="inline-flex flex-wrap rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 p-0.5">
+            {(
+              [
+                { id: 'TODOS', label: `Todos (${counts.total})` },
+                { id: 'Sumario de Prevención', label: `Sumarios de Prevención (${counts.sumarios})` },
+                { id: 'Expediente Judicial', label: `Expedientes Judiciales (${counts.expedientesJud})` }
+              ] as { id: TipoTab; label: string }[]
+            ).map((tab) => {
+              const active = tipoTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setTipoTab(tab.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                    active
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Search + Filter Toggle */}
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1 lg:max-w-xl">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Buscar por N°, letras, carátula, denunciante, denunciado, DNI o juzgado..."
+                className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-hidden"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowFilters((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                showFilters || juzgadoFilter !== 'TODOS' || anioFilter !== 'TODOS' || ppiFilter !== 'TODOS' || autoresFilter !== 'TODOS'
+                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+              }`}
+            >
+              <Filter className="w-3.5 h-3.5" />
+              Filtros
+            </button>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                title="Limpiar filtros"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Limpiar
+              </button>
+            )}
+          </div>
+        </div>
+
+        {showFilters && (
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
+                Juzgado
+              </label>
+              <select
+                value={juzgadoFilter}
+                onChange={(e) => setJuzgadoFilter(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-hidden"
+              >
+                <option value="TODOS">Todos los Juzgados</option>
+                {juzgadoOptions.map((j) => (
+                  <option key={j} value={j}>{j}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
+                Año
+              </label>
+              <select
+                value={anioFilter}
+                onChange={(e) => setAnioFilter(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-hidden"
+              >
+                <option value="TODOS">Todos los Años</option>
+                {anioOptions.map((a) => (
+                  <option key={a} value={a}>{a}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
+                Personal Policial (PPI)
+              </label>
+              <select
+                value={ppiFilter}
+                onChange={(e) => setPpiFilter(e.target.value as any)}
+                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-hidden"
+              >
+                <option value="TODOS">Todos</option>
+                <option value="CON_PPI">Con Personal Policial (PPI)</option>
+                <option value="SIN_PPI">Sin Personal Policial</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
+                Identificación de Denunciados
+              </label>
+              <select
+                value={autoresFilter}
+                onChange={(e) => setAutoresFilter(e.target.value as any)}
+                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-hidden"
+              >
+                <option value="TODOS">Todos</option>
+                <option value="CONOCIDOS">Con Denunciado Identificado</option>
+                <option value="DESCONOCIDOS">Autores Desconocidos</option>
+              </select>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Results */}
+      {filteredList.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
+          <FileText className="w-10 h-10 text-slate-300 dark:text-slate-700 mx-auto mb-3" />
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+            {denuncias.length === 0
+              ? 'Aún no hay Denuncias ni Expedientes cargados'
+              : 'No se encontraron registros con los filtros aplicados'}
+          </h3>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            {denuncias.length === 0
+              ? 'Utilice el botón "Nuevo Registro" para cargar un Sumario de Prevención o Expediente Judicial.'
+              : 'Ajuste los criterios de búsqueda o limpie los filtros para visualizar los registros.'}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {/* Desktop Responsive Table (no horizontal overflow) */}
+          <div className="hidden md:block bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <table className="w-full table-fixed text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <th className="py-3 px-3 w-[12%]">Fecha / Tipo</th>
+                  <th className="py-3 px-3 w-[16%]">N° / Año / Letras</th>
+                  <th className="py-3 px-3 w-[24%]">Carátula / Juzgado</th>
+                  <th className="py-3 px-3 w-[18%]">Denunciante</th>
+                  <th className="py-3 px-3 w-[20%]">Denunciado(s)</th>
+                  <th className="py-3 px-3 w-[10%] text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                {filteredList.map((item) => {
+                  const isSumario = item.tipoDiligencia === 'Sumario de Prevención';
+                  const denuncianteName = [item.denunciante?.apellido, item.denunciante?.nombre].filter(Boolean).join(', ') || 'Sin datos';
+                  return (
+                    <tr
+                      key={item.id}
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors align-top"
+                    >
+                      <td className="py-3 px-3">
+                        <div className="font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
+                          {item.fecha}
+                        </div>
+                        <span
+                          className={`mt-1 inline-block px-1.5 py-0.5 rounded text-[10px] font-bold tracking-tight ${
+                            isSumario
+                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                              : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                          }`}
+                        >
+                          {isSumario ? 'Sumario Prev.' : 'Expte. Jud.'}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-3 break-words">
+                        <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                          N° {item.nroActuacion}/{item.anio}
+                        </div>
+                        {item.letras && (
+                          <div className="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                            {item.letras}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 break-words">
+                        {isSumario && item.caratula ? (
+                          <div className="font-semibold text-slate-900 dark:text-white line-clamp-2">
+                            {item.caratula}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] italic text-slate-400 dark:text-slate-500">
+                            Sin carátula (Expte. Judicial)
+                          </div>
+                        )}
+                        <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          {item.juzgado}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-3 break-words">
+                        <div className="font-medium text-slate-900 dark:text-white">{denuncianteName}</div>
+                        {item.denunciante?.dni && (
+                          <div className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                            DNI {item.denunciante.dni}
+                          </div>
+                        )}
+                        {item.denunciante?.ocupacion && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {item.denunciante.ocupacion}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 space-y-1 break-words">
+                        {(item.denunciados || []).map((den, i) => (
+                          <div key={den.id || i} className="leading-snug">
+                            {den.autoresDesconocidos ? (
+                              <span className="font-medium text-slate-500 dark:text-slate-400">
+                                Autores Desconocidos
+                              </span>
+                            ) : (
+                              <span className="font-medium text-slate-900 dark:text-white">
+                                {[den.apellido, den.nombre].filter(Boolean).join(', ') || 'Sin nombre'}
+                                {den.dni ? ` · DNI ${den.dni}` : ''}
+                              </span>
+                            )}
+                            {den.esPersonalPolicial && (
+                              <div className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                                <ShieldAlert className="w-3 h-3 shrink-0" />
+                                PPI: {den.jerarquia} — {den.prestacionServicio}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </td>
+
+                      <td className="py-3 px-3 text-right">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setDetailItem(item)}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors"
+                            title="Ver detalle"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                          {perms.canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingItem(item);
+                                setIsFormOpen(true);
+                              }}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors"
+                              title="Editar"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                          )}
+                          {perms.canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(item)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
+                              title="Eliminar"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile Card View (no horizontal scrolling) */}
+          <div className="grid grid-cols-1 gap-3 md:hidden">
+            {filteredList.map((item) => {
+              const isSumario = item.tipoDiligencia === 'Sumario de Prevención';
+              const denuncianteName = [item.denunciante?.apellido, item.denunciante?.nombre].filter(Boolean).join(', ') || 'Sin datos';
+              return (
+                <div
+                  key={item.id}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                          isSumario
+                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                            : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                        }`}
+                      >
+                        {item.tipoDiligencia}
+                      </span>
+                      <div className="mt-1 font-mono tabular-nums text-sm font-bold text-slate-900 dark:text-white">
+                        N° {item.nroActuacion}/{item.anio} {item.letras}
+                      </div>
+                    </div>
+                    <span className="font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
+                      {item.fecha}
+                    </span>
+                  </div>
+
+                  {isSumario && item.caratula && (
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      {item.caratula}
+                    </div>
+                  )}
+
+                  <div className="text-xs text-slate-600 dark:text-slate-300">
+                    <span className="font-semibold">Juzgado:</span> {item.juzgado}
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-300">
+                    <span className="font-semibold">Denunciante:</span> {denuncianteName}
+                    {item.denunciante?.dni ? ` (DNI ${item.denunciante.dni})` : ''}
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
+                    <span className="font-semibold">Denunciado(s):</span>
+                    {(item.denunciados || []).map((den, i) => (
+                      <div key={den.id || i} className="pl-2">
+                        •{' '}
+                        {den.autoresDesconocidos
+                          ? 'Autores Desconocidos'
+                          : `${[den.apellido, den.nombre].filter(Boolean).join(', ')}${den.dni ? ` (DNI ${den.dni})` : ''}`}
+                        {den.esPersonalPolicial && (
+                          <span className="ml-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                            PPI: {den.jerarquia} — {den.prestacionServicio}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDetailItem(item)}
+                      className="px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                    >
+                      Ver
+                    </button>
+                    {perms.canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingItem(item);
+                          setIsFormOpen(true);
+                        }}
+                        className="px-2.5 py-1 text-xs font-medium rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300"
+                      >
+                        Editar
+                      </button>
+                    )}
+                    {perms.canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(item)}
+                        className="px-2.5 py-1 text-xs font-medium rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+                      >
+                        Eliminar
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Detail Modal */}
+      {detailItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-3 sm:p-4">
+          <div className="w-full max-w-3xl max-h-[90vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-900/90">
+              <div className="flex items-center gap-2.5">
+                {detailItem.tipoDiligencia === 'Sumario de Prevención' ? (
+                  <FileText className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                ) : (
+                  <Scale className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                )}
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    {detailItem.tipoDiligencia} N° {detailItem.nroActuacion}/{detailItem.anio}{' '}
+                    {detailItem.letras}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Fecha: {detailItem.fecha} · {delegacionMap.get(detailItem.delegacionId)?.nombre || `Delegación #${detailItem.delegacionId}`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailItem(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-sm">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">Juzgado</div>
+                  <div className="mt-1 font-medium text-slate-900 dark:text-white">{detailItem.juzgado}</div>
+                </div>
+                {detailItem.tipoDiligencia === 'Sumario de Prevención' && (
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">Carátula</div>
+                    <div className="mt-1 font-medium text-slate-900 dark:text-white">{detailItem.caratula || '—'}</div>
+                  </div>
+                )}
+              </div>
+
+              {/* Denunciante */}
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                  <UserCheck className="w-4 h-4" />
+                  Denunciante
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div><span className="font-semibold text-slate-500">Apellido y Nombre:</span> <span className="text-slate-900 dark:text-white">{[detailItem.denunciante?.apellido, detailItem.denunciante?.nombre].filter(Boolean).join(', ') || '—'}</span></div>
+                  <div><span className="font-semibold text-slate-500">DNI:</span> <span className="font-mono tabular-nums text-slate-900 dark:text-white">{detailItem.denunciante?.dni || '—'}</span></div>
+                  <div><span className="font-semibold text-slate-500">Ocupación:</span> <span className="text-slate-900 dark:text-white">{detailItem.denunciante?.ocupacion || '—'}</span></div>
+                  <div><span className="font-semibold text-slate-500">Domicilio:</span> <span className="text-slate-900 dark:text-white">{detailItem.denunciante?.domicilio || '—'}</span></div>
+                </div>
+              </div>
+
+              {/* Denunciados */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
+                  <UserX className="w-4 h-4" />
+                  Denunciado(s) ({detailItem.denunciados?.length || 0})
+                </div>
+                <div className="space-y-2">
+                  {(detailItem.denunciados || []).map((d, i) => (
+                    <div
+                      key={d.id || i}
+                      className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs space-y-1.5"
+                    >
+                      {d.autoresDesconocidos ? (
+                        <div className="font-semibold text-slate-700 dark:text-slate-200">
+                          Autores Desconocidos
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          <div><span className="font-semibold text-slate-500">Apellido y Nombre:</span> <span className="text-slate-900 dark:text-white">{[d.apellido, d.nombre].filter(Boolean).join(', ') || '—'}</span></div>
+                          <div><span className="font-semibold text-slate-500">DNI:</span> <span className="font-mono tabular-nums text-slate-900 dark:text-white">{d.dni || '—'}</span></div>
+                          <div><span className="font-semibold text-slate-500">Ocupación:</span> <span className="text-slate-900 dark:text-white">{d.ocupacion || '—'}</span></div>
+                          <div><span className="font-semibold text-slate-500">Domicilio:</span> <span className="text-slate-900 dark:text-white">{d.domicilio || '—'}</span></div>
+                        </div>
+                      )}
+                      {d.esPersonalPolicial && (
+                        <div className="mt-2 pt-2 border-t border-amber-200 dark:border-amber-900/50 flex flex-wrap items-center gap-3 text-amber-800 dark:text-amber-300 font-semibold">
+                          <span className="inline-flex items-center gap-1">
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                            Personal Policial (PPI)
+                          </span>
+                          <span>Jerarquía: {d.jerarquia || '—'}</span>
+                          <span>Prestación de Servicio: {d.prestacionServicio || '—'}</span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Resumen */}
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                  Resumen
+                </div>
+                <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                  {detailItem.resumen || 'Sin resumen consignado.'}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Form Modal */}
+      <DenunciaFormModal
+        isOpen={isFormOpen}
+        onClose={() => {
+          setIsFormOpen(false);
+          setEditingItem(null);
+        }}
+        onSaved={() => {}}
+        initialData={editingItem}
+        catalogs={catalogs}
+        delegaciones={delegaciones}
+        activeDelegacionId={activeDelegacionId}
+      />
+
+      {/* Delete Confirmation */}
+      <ConfirmDialog
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleDelete}
+        title="Eliminar Actuación"
+        message={
+          deleteTarget
+            ? `¿Confirma que desea eliminar el registro ${deleteTarget.tipoDiligencia} N° ${deleteTarget.nroActuacion}/${deleteTarget.anio}? Esta acción no se puede deshacer.`
+            : ''
+        }
+        confirmText="Eliminar"
+        danger
+      />
+    </div>
+  );
+};

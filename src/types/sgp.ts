@@ -90,6 +90,51 @@ export interface PersonaInvestigada {
   fechaRegistro?: string; // DD/MM/AAAA
   expedientesVinculados?: string[];
   delegacionId?: number;
+  ocupacion?: string;
+  domicilio?: string;
+  rolEnDenuncia?: string;
+  origenDenuncia?: boolean;
+}
+
+export type DenunciaDiligenciaTipo = 'Sumario de Prevención' | 'Expediente Judicial';
+
+export interface DenunciaDenunciante {
+  apellido: string;
+  nombre: string;
+  dni: string;
+  ocupacion: string;
+  domicilio: string;
+}
+
+export interface DenunciaDenunciado {
+  id: string;
+  autoresDesconocidos: boolean;
+  apellido: string;
+  nombre: string;
+  dni: string;
+  ocupacion: string;
+  domicilio: string;
+  esPersonalPolicial: boolean;
+  jerarquia?: string;
+  prestacionServicio?: string;
+}
+
+export interface DenunciaRegistro {
+  id?: number;
+  fecha: string; // DD/MM/AAAA
+  tipoDiligencia: DenunciaDiligenciaTipo;
+  nroActuacion: string;
+  anio: string;
+  letras: string;
+  caratula: string; // Sólo aplica cuando tipoDiligencia === 'Sumario de Prevención'
+  juzgado: string;
+  denunciante: DenunciaDenunciante;
+  denunciados: DenunciaDenunciado[];
+  resumen: string;
+  hasPpi?: boolean;
+  delegacionId: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface PersonalCustomFields {
@@ -299,6 +344,7 @@ export interface SgpBackupData {
   reparaciones: Reparacion[];
   licencias: Licencia[];
   personas?: PersonaInvestigada[];
+  denuncias?: DenunciaRegistro[];
   foliosNumerario?: FolioRegistro[];
   seriesNumerario?: NumerarioSerie[];
   delegacionId?: number;

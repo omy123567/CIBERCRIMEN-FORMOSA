@@ -29,7 +29,8 @@ import {
   Reparacion,
   Charla,
   DynamicCatalog,
-  InstitutionalConfig
+  InstitutionalConfig,
+  DenunciaRegistro
 } from '../../types/sgp';
 import { db } from '../../db/dexieDb';
 import {
@@ -44,6 +45,7 @@ import { getUpcomingCharlasReminders } from '../../utils/charlaReminders';
 
 interface ExecutiveDashboardProps {
   expedientes: Expediente[];
+  denuncias?: DenunciaRegistro[];
   personalList: Personal[];
   moviles: Movil[];
   reparaciones: Reparacion[];
@@ -59,6 +61,7 @@ type PeriodFilter = 'today' | 'week' | 'month' | 'year' | 'all';
 
 export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   expedientes,
+  denuncias = [],
   personalList,
   moviles,
   reparaciones,
@@ -146,8 +149,11 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     expedientes.forEach((e) => {
       if (e.anio) years.add(e.anio);
     });
+    denuncias.forEach((d) => {
+      if (d.anio) years.add(d.anio);
+    });
     return Array.from(years).sort().reverse();
-  }, [expedientes]);
+  }, [expedientes, denuncias]);
 
   // Filter expedientes by Selected Year and Period
   const filteredExpedientes = useMemo(() => {
@@ -183,6 +189,75 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       return true;
     });
   }, [expedientes, selectedYear, period]);
+
+  // Filter Denuncias y Expedientes by Selected Year and Period
+  const filteredDenuncias = useMemo(() => {
+    return (denuncias || []).filter((d) => {
+      const recordYear = d.anio || (d.fecha ? d.fecha.split('/')[2] : '');
+      if (selectedYear && recordYear && recordYear !== selectedYear) return false;
+      if (period === 'all') return true;
+      if (!d.fecha) return true;
+
+      const parts = d.fecha.split('/');
+      if (parts.length !== 3) return true;
+      const recDate = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
+      if (period === 'today') {
+        return (
+          recDate.getDate() === today.getDate() &&
+          recDate.getMonth() === today.getMonth() &&
+          recDate.getFullYear() === today.getFullYear()
+        );
+      }
+      if (period === 'week') {
+        const diffDays = (today.getTime() - recDate.getTime()) / (1000 * 3600 * 24);
+        return diffDays >= 0 && diffDays <= 7;
+      }
+      if (period === 'month') {
+        return recDate.getMonth() === today.getMonth() && recDate.getFullYear() === today.getFullYear();
+      }
+      if (period === 'year') {
+        return recDate.getFullYear().toString() === selectedYear;
+      }
+      return true;
+    });
+  }, [denuncias, selectedYear, period]);
+
+  const denunciasStats = useMemo(() => {
+    let sumariosCount = 0;
+    let expedientesJudCount = 0;
+    let conPpiCount = 0;
+    const juzgadoMap: Record<string, { juzgado: string; sumarios: number; expedientesJud: number; total: number }> = {};
+
+    filteredDenuncias.forEach((d) => {
+      const isExpteJud = d.tipoDiligencia === 'Expediente Judicial';
+      if (isExpteJud) expedientesJudCount++;
+      else sumariosCount++;
+
+      if (d.hasPpi || d.denunciados?.some((x) => x.esPersonalPolicial)) {
+        conPpiCount++;
+      }
+
+      const jName = (d.juzgado || '').trim() || 'Sin juzgado consignado';
+      if (!juzgadoMap[jName]) {
+        juzgadoMap[jName] = { juzgado: jName, sumarios: 0, expedientesJud: 0, total: 0 };
+      }
+      if (isExpteJud) juzgadoMap[jName].expedientesJud++;
+      else juzgadoMap[jName].sumarios++;
+      juzgadoMap[jName].total++;
+    });
+
+    const byJuzgado = Object.values(juzgadoMap).sort((a, b) => b.total - a.total);
+    return {
+      total: filteredDenuncias.length,
+      sumariosCount,
+      expedientesJudCount,
+      conPpiCount,
+      byJuzgado
+    };
+  }, [filteredDenuncias]);
 
   // Period label for report
   const periodLabel = useMemo(() => {
@@ -509,7 +584,14 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         { req: 'Otras Tareas', count: taskAnalysis.otrasTareasCount }
       ],
       courtMatrix.map((c) => ({ court: c.juzgado, count: c.total })),
-      { paperSize, orientation }
+      { paperSize, orientation },
+      {
+        total: denunciasStats.total,
+        sumarios: denunciasStats.sumariosCount,
+        expedientesJud: denunciasStats.expedientesJudCount,
+        conPpi: denunciasStats.conPpiCount,
+        byJuzgado: denunciasStats.byJuzgado
+      }
     );
   };
 
@@ -722,7 +804,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             RESUMEN GENERAL OPERATIVO Y ESTADÍSTICA DE REGISTROS
           </h3>
           <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 font-semibold bg-slate-50 dark:bg-slate-800/40 p-2 rounded-lg border border-slate-100 dark:border-slate-800">
-            PERÍODO: {periodLabel} | EXPEDIENTES REGISTRADOS: {filteredExpedientes.length} (Sin Oficio: {taskAnalysis.faltaOficioCount} | Total: {filteredExpedientes.length}) | PPI: {taskAnalysis.ppiCount} | CHARLAS: {filteredCharlas.length}
+            PERÍODO: {periodLabel} | EXPEDIENTES REGISTRADOS: {filteredExpedientes.length} (Sin Oficio: {taskAnalysis.faltaOficioCount} | Total: {filteredExpedientes.length}) | DENUNCIAS Y EXPEDIENTES: {denunciasStats.total} (Sumarios: {denunciasStats.sumariosCount} · Exptes. Jud.: {denunciasStats.expedientesJudCount}) | PPI: {taskAnalysis.ppiCount + denunciasStats.conPpiCount} | CHARLAS: {filteredCharlas.length}
           </div>
         </div>
 
@@ -1441,6 +1523,100 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     </div>
                   );
                 })}
+            </div>
+          )}
+        </div>
+        {/* =========================================================================
+            SECTION H. ESTADÍSTICAS DE DENUNCIAS Y EXPEDIENTES (SUMARIOS / JUDICIALES / JUZGADOS)
+           ========================================================================= */}
+        <div className="space-y-4">
+          <div className="bg-blue-50/80 dark:bg-blue-950/40 px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-900 flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-bold text-blue-900 dark:text-blue-200 uppercase">
+              H. DENUNCIAS Y EXPEDIENTES — SUMARIOS DE PREVENCIÓN, EXPEDIENTES JUDICIALES Y JUZGADOS
+            </h4>
+            <button
+              type="button"
+              onClick={() => onNavigate?.('denuncias')}
+              className="text-[11px] font-semibold text-blue-700 dark:text-blue-300 hover:underline flex items-center gap-1"
+            >
+              <span>Ver módulo</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Total Actuaciones</div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                {denunciasStats.total}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Sumarios de Prevención</div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
+                {denunciasStats.sumariosCount}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Expedientes Judiciales</div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
+                {denunciasStats.expedientesJudCount}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Con Pers. Policial (PPI)</div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                {denunciasStats.conPpiCount}
+              </div>
+            </div>
+          </div>
+
+          {denunciasStats.byJuzgado.length === 0 ? (
+            <p className="text-xs text-slate-500 italic pl-1">
+              No se registran Denuncias ni Expedientes Judiciales en el período seleccionado.
+            </p>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-blue-100/60 dark:bg-blue-950/40 text-[10px] font-bold text-blue-900 dark:text-blue-300 uppercase border-b border-blue-200 dark:border-blue-900">
+                    <th className="p-2.5">Juzgado Interviniente</th>
+                    <th className="p-2.5 text-center">Sumarios de Prevención</th>
+                    <th className="p-2.5 text-center">Expedientes Judiciales</th>
+                    <th className="p-2.5 text-right font-black">TOTAL</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {denunciasStats.byJuzgado.map((row) => (
+                    <tr key={row.juzgado} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="p-2.5 font-medium text-slate-800 dark:text-slate-200">{row.juzgado}</td>
+                      <td className="p-2.5 text-center font-mono tabular-nums font-bold text-blue-600 dark:text-blue-400">
+                        {row.sumarios}
+                      </td>
+                      <td className="p-2.5 text-center font-mono tabular-nums font-bold text-indigo-600 dark:text-indigo-400">
+                        {row.expedientesJud}
+                      </td>
+                      <td className="p-2.5 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                        {row.total}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-100/80 dark:bg-slate-800/80 font-bold text-xs border-t-2 border-slate-300 dark:border-slate-700">
+                    <td className="p-2.5 uppercase text-slate-900 dark:text-white">TOTAL ACUMULADO</td>
+                    <td className="p-2.5 text-center font-mono tabular-nums text-blue-600 dark:text-blue-400">
+                      {denunciasStats.sumariosCount}
+                    </td>
+                    <td className="p-2.5 text-center font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
+                      {denunciasStats.expedientesJudCount}
+                    </td>
+                    <td className="p-2.5 text-right font-mono tabular-nums font-black text-slate-900 dark:text-white">
+                      {denunciasStats.total}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
             </div>
           )}
         </div>

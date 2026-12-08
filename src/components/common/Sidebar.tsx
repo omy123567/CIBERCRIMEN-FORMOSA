@@ -25,7 +25,8 @@ import {
   Folder,
   FolderOpen,
   GripVertical,
-  History
+  History,
+  Scale
 } from 'lucide-react';
 import { InstitutionalConfig, SisPolUser, SisPolDelegacion, NavModuleItem } from '../../types/sgp';
 import { DEFAULT_NAV_MODULES } from '../settings/ModuleOrderManagerModal';
@@ -48,6 +49,7 @@ interface SidebarProps {
   onChangeDelegacion?: (id: number) => void;
   counts: {
     expedientes: number;
+    denuncias?: number;
     tareas?: number;
     ppi?: number;
     personal: number;
@@ -64,6 +66,7 @@ const ICON_MAP: Record<string, React.FC<{ className?: string }>> = {
   dashboard: BarChart3,
   tareas: ClipboardCheck,
   expedientes: FileText,
+  denuncias: Scale,
   numerario: Hash,
   ppi: ShieldAlert,
   personas: UserCheck,
@@ -159,6 +162,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     switch (id) {
       case 'tareas': return counts.tareas ?? null;
       case 'expedientes': return counts.expedientes;
+      case 'denuncias': return counts.denuncias ?? null;
       case 'numerario': return counts.numerario ?? null;
       case 'ppi': return counts.ppi ?? null;
       case 'personas': return counts.personas ?? null;

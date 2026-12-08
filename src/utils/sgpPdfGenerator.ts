@@ -273,6 +273,14 @@ export function calculateEdad(fechaNacimiento?: string): string {
    1. DASHBOARD EXECUTIVE REPORT
    ========================================================================================= */
 
+export interface DashboardDenunciasSummary {
+  total: number;
+  sumarios: number;
+  expedientesJud: number;
+  conPpi: number;
+  byJuzgado: { juzgado: string; sumarios: number; expedientesJud: number; total: number }[];
+}
+
 export function generateSgpDashboardReportDoc(
   config?: InstitutionalConfig,
   yearSelected = '2026',
@@ -289,7 +297,8 @@ export function generateSgpDashboardReportDoc(
   },
   reqDistribution: { req: string; count: number }[] = [],
   courtDistribution: { court: string; count: number }[] = [],
-  options?: SgpPdfOptions
+  options?: SgpPdfOptions,
+  denunciasSummary?: DashboardDenunciasSummary
 ): jsPDF {
   const paperSize = options?.paperSize || 'a4';
   const orientation = options?.orientation || 'portrait';
@@ -316,18 +325,28 @@ export function generateSgpDashboardReportDoc(
     `Período: ${periodLabel} • Emisión: ${new Date().toLocaleDateString('es-AR')} ${new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}`
   );
 
+  const summaryRows: any[][] = [
+    ['Expedientes Totales Registrados', `${st.totalExpedientes ?? 0}`, `Causas ingresadas año ${yearSelected}`],
+    ['Expedientes en Trámite Activo', `${st.enTramite ?? 0}`, `En diligenciamiento por la instrucción`],
+    ['Expedientes Diligenciados / Elevados', `${st.elevados ?? 0}`, `Elevados con nota y recibo formal`],
+    ['Expedientes Vencidos', `${st.vencidos ?? 0}`, (st.vencidos ?? 0) > 0 ? 'ALERTA: Plazo judicial caducado' : 'Sin atrasos'],
+    ['Personas en Resguardo de Evidencia', `${st.totalPersonasResguardo ?? 0}`, 'Suma estricta por personas vinculadas'],
+    ['Causas con Personal Policial Involucrado (PPI)', `${st.ppiCount ?? 0}`, 'Sujetas a informe sumarial interno'],
+    ['Parque Automotor Operativo', `${st.movilesOperativos ?? 0} operativos`, `${st.movilesTaller ?? 0} en taller mecánico`]
+  ];
+
+  if (denunciasSummary) {
+    summaryRows.push([
+      'Denuncias y Expedientes (Sumarios / Exptes. Jud.)',
+      `${denunciasSummary.total}`,
+      `Sumarios Prev.: ${denunciasSummary.sumarios} | Exptes. Jud.: ${denunciasSummary.expedientesJud} | PPI: ${denunciasSummary.conPpi}`
+    ]);
+  }
+
   autoTable(doc, {
     startY,
     head: [['Indicador Operativo', 'Cómputo Oficial', 'Situación / Regla']],
-    body: [
-      ['Expedientes Totales Registrados', `${st.totalExpedientes ?? 0}`, `Causas ingresadas año ${yearSelected}`],
-      ['Expedientes en Trámite Activo', `${st.enTramite ?? 0}`, `En diligenciamiento por la instrucción`],
-      ['Expedientes Diligenciados / Elevados', `${st.elevados ?? 0}`, `Elevados con nota y recibo formal`],
-      ['Expedientes Vencidos', `${st.vencidos ?? 0}`, (st.vencidos ?? 0) > 0 ? 'ALERTA: Plazo judicial caducado' : 'Sin atrasos'],
-      ['Personas en Resguardo de Evidencia', `${st.totalPersonasResguardo ?? 0}`, 'Suma estricta por personas vinculadas'],
-      ['Causas con Personal Policial Involucrado (PPI)', `${st.ppiCount ?? 0}`, 'Sujetas a informe sumarial interno'],
-      ['Parque Automotor Operativo', `${st.movilesOperativos ?? 0} operativos`, `${st.movilesTaller ?? 0} en taller mecánico`]
-    ],
+    body: summaryRows,
     theme: 'grid',
     headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 8 },
     styles: { fontSize: 7.5, cellPadding: 2.5 }
@@ -367,6 +386,34 @@ export function generateSgpDashboardReportDoc(
     styles: { fontSize: 7, cellPadding: 2 }
   });
 
+  if (denunciasSummary) {
+    currentY = (doc as any).lastAutoTable.finalY + 8;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(30, 58, 138);
+    doc.text(
+      `DENUNCIAS Y EXPEDIENTES POR JUZGADO (Sumarios: ${denunciasSummary.sumarios} | Exptes. Judiciales: ${denunciasSummary.expedientesJud})`,
+      14,
+      currentY
+    );
+
+    autoTable(doc, {
+      startY: currentY + 3,
+      head: [['Juzgado Interviniente', 'Sumarios de Prevención', 'Expedientes Judiciales', 'Total']],
+      body: denunciasSummary.byJuzgado.length > 0
+        ? denunciasSummary.byJuzgado.map((j) => [
+            safeText(j.juzgado, 'Juzgado'),
+            String(j.sumarios),
+            String(j.expedientesJud),
+            String(j.total)
+          ])
+        : [['Sin denuncias registradas en el período', '0', '0', '0']],
+      theme: 'striped',
+      headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 7.5 },
+      styles: { fontSize: 7, cellPadding: 2 }
+    });
+  }
+
   drawSgpSignatureBlock(doc, config, (doc as any).lastAutoTable.finalY);
   return doc;
 }
@@ -378,9 +425,10 @@ export function exportSgpDashboardReportPDF(
   stats?: any,
   reqDistribution?: any,
   courtDistribution?: any,
-  options?: SgpPdfOptions
+  options?: SgpPdfOptions,
+  denunciasSummary?: DashboardDenunciasSummary
 ) {
-  const doc = generateSgpDashboardReportDoc(config, yearSelected, periodLabel, stats, reqDistribution, courtDistribution, options);
+  const doc = generateSgpDashboardReportDoc(config, yearSelected, periodLabel, stats, reqDistribution, courtDistribution, options, denunciasSummary);
   doc.save(`SGP_Informe_Gestion_${yearSelected}_${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
