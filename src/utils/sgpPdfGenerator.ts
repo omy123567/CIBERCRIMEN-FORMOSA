@@ -9,9 +9,16 @@ import {
   Recargo,
   Charla,
   Licencia,
-  PersonalCustomFields
+  PersonalCustomFields,
+  DenunciaRegistro
 } from '../types/sgp';
 import { CuatrienioResumen } from './licenciasCuatrienio';
+import {
+  renderDonutChartPng,
+  renderHorizontalBarsPng,
+  renderGroupedBarsPng,
+  PDF_CHART_PALETTE
+} from './pdfCharts';
 
 export type SgpPaperSize = 'a4' | 'legal' | 'letter';
 export type SgpOrientation = 'portrait' | 'landscape';
@@ -31,6 +38,44 @@ export function safeText(val: any, fallback = ''): string {
   if (val === null || val === undefined) return fallback;
   const s = String(val).trim();
   return s.length > 0 ? s : fallback;
+}
+
+function ensurePdfSpace(doc: jsPDF, currentY: number, neededHeight: number): number {
+  const pageHeight = doc.internal.pageSize.getHeight();
+  if (currentY + neededHeight > pageHeight - 16) {
+    doc.addPage();
+    return 18;
+  }
+  return currentY;
+}
+
+function drawChartInBox(
+  doc: jsPDF,
+  dataUrl: string,
+  x: number,
+  y: number,
+  boxW: number,
+  boxH: number
+) {
+  try {
+    const props = (doc as any).getImageProperties?.(dataUrl);
+    if (props && props.width > 0 && props.height > 0) {
+      const ratio = props.width / props.height;
+      let drawW = boxW;
+      let drawH = boxW / ratio;
+      if (drawH > boxH) {
+        drawH = boxH;
+        drawW = boxH * ratio;
+      }
+      const offsetX = x + (boxW - drawW) / 2;
+      const offsetY = y + (boxH - drawH) / 2;
+      doc.addImage(dataUrl, 'PNG', offsetX, offsetY, drawW, drawH);
+      return;
+    }
+  } catch {
+    // fallback below
+  }
+  doc.addImage(dataUrl, 'PNG', x, y, boxW, boxH);
 }
 
 /**
@@ -273,11 +318,18 @@ export function calculateEdad(fechaNacimiento?: string): string {
    1. DASHBOARD EXECUTIVE REPORT
    ========================================================================================= */
 
+export interface DashboardDelitoStat {
+  delito: string;
+  count: number;
+  conPpi?: number;
+}
+
 export interface DashboardDenunciasSummary {
   total: number;
   sumarios: number;
   expedientesJud: number;
   conPpi: number;
+  byDelito?: DashboardDelitoStat[];
   byJuzgado: { juzgado: string; sumarios: number; expedientesJud: number; total: number }[];
 }
 
@@ -303,6 +355,8 @@ export function generateSgpDashboardReportDoc(
   const paperSize = options?.paperSize || 'a4';
   const orientation = options?.orientation || 'portrait';
   const doc = new jsPDF(orientation, 'mm', paperSize);
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const contentW = pageWidth - 28;
 
   const st = stats || {
     totalExpedientes: 0,
@@ -349,10 +403,47 @@ export function generateSgpDashboardReportDoc(
     body: summaryRows,
     theme: 'grid',
     headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 8 },
-    styles: { fontSize: 7.5, cellPadding: 2.5 }
+    styles: { fontSize: 7.5, cellPadding: 2.3 }
   });
 
-  let currentY = (doc as any).lastAutoTable.finalY + 8;
+  let currentY = (doc as any).lastAutoTable.finalY + 7;
+
+  // Embedded Chart 1: Tareas Operativas + Estado de Expedientes
+  const reqBarImg = renderHorizontalBarsPng(
+    'Gráfico: Distribución por Tipo de Requerimiento',
+    reqList.map((r, i) => ({
+      label: safeText(r.req, 'Requerimiento'),
+      value: r.count ?? 0,
+      color: PDF_CHART_PALETTE[i % PDF_CHART_PALETTE.length]
+    })),
+    'Sin requerimientos registrados'
+  );
+  const expDonutImg = renderDonutChartPng(
+    'Estado de Expedientes Judiciales',
+    [
+      { label: 'En Trámite', value: st.enTramite ?? 0, color: '#2563EB' },
+      { label: 'Elevados / Dilig.', value: st.elevados ?? 0, color: '#0D9488' },
+      { label: 'Vencidos', value: st.vencidos ?? 0, color: '#BE123C' }
+    ],
+    'EXPEDIENTES'
+  );
+
+  if (reqBarImg || expDonutImg) {
+    const chartH = orientation === 'landscape' ? 44 : 42;
+    currentY = ensurePdfSpace(doc, currentY, chartH + 4);
+    const halfW = (contentW - 4) / 2;
+    if (expDonutImg && reqBarImg) {
+      drawChartInBox(doc, expDonutImg, 14, currentY, halfW, chartH);
+      drawChartInBox(doc, reqBarImg, 14 + halfW + 4, currentY, halfW, chartH);
+    } else if (reqBarImg) {
+      drawChartInBox(doc, reqBarImg, 14, currentY, contentW, chartH);
+    } else if (expDonutImg) {
+      drawChartInBox(doc, expDonutImg, 14, currentY, halfW, chartH);
+    }
+    currentY += chartH + 6;
+  }
+
+  currentY = ensurePdfSpace(doc, currentY, 28);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(30, 58, 138);
@@ -369,7 +460,27 @@ export function generateSgpDashboardReportDoc(
     styles: { fontSize: 7, cellPadding: 2 }
   });
 
-  currentY = (doc as any).lastAutoTable.finalY + 8;
+  currentY = (doc as any).lastAutoTable.finalY + 7;
+
+  // Embedded Chart 2: Juzgados / Fiscalías (Expedientes)
+  if (courtList.length > 0) {
+    const courtBarImg = renderHorizontalBarsPng(
+      'Gráfico: Expedientes por Juzgado / Fiscalía',
+      courtList.map((c, i) => ({
+        label: safeText(c.court, 'Juzgado'),
+        value: c.count ?? 0,
+        color: PDF_CHART_PALETTE[i % PDF_CHART_PALETTE.length]
+      }))
+    );
+    if (courtBarImg) {
+      const ch = 44;
+      currentY = ensurePdfSpace(doc, currentY, ch + 4);
+      drawChartInBox(doc, courtBarImg, 14, currentY, contentW, ch);
+      currentY += ch + 6;
+    }
+  }
+
+  currentY = ensurePdfSpace(doc, currentY, 26);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(30, 58, 138);
@@ -388,6 +499,89 @@ export function generateSgpDashboardReportDoc(
 
   if (denunciasSummary) {
     currentY = (doc as any).lastAutoTable.finalY + 8;
+    const delitoStats = Array.isArray(denunciasSummary.byDelito) ? denunciasSummary.byDelito : [];
+
+    // Embedded Charts 3 & 4: Denuncias (Sumarios vs Exptes Jud) + Sumarios por Delito
+    const denDonutImg = renderDonutChartPng(
+      'Denuncias: Sumarios vs Exptes. Judiciales',
+      [
+        { label: 'Sumarios de Prevención', value: denunciasSummary.sumarios, color: '#2563EB' },
+        { label: 'Expedientes Judiciales', value: denunciasSummary.expedientesJud, color: '#4F46E5' }
+      ],
+      'ACTUACIONES'
+    );
+    const delitosImg = renderHorizontalBarsPng(
+      'Gráfico: Sumarios Discriminados por Delito',
+      delitoStats.map((d, i) => ({
+        label: d.delito,
+        value: d.count,
+        color: PDF_CHART_PALETTE[i % PDF_CHART_PALETTE.length]
+      })),
+      'Sin sumarios discriminados por delito'
+    );
+
+    if (denDonutImg || delitosImg) {
+      const ch = 44;
+      currentY = ensurePdfSpace(doc, currentY, ch + 6);
+      const halfW = (contentW - 4) / 2;
+      if (denDonutImg && delitosImg) {
+        drawChartInBox(doc, denDonutImg, 14, currentY, halfW, ch);
+        drawChartInBox(doc, delitosImg, 14 + halfW + 4, currentY, halfW, ch);
+      } else if (denDonutImg) {
+        drawChartInBox(doc, denDonutImg, 14, currentY, halfW, ch);
+      } else if (delitosImg) {
+        drawChartInBox(doc, delitosImg, 14, currentY, contentW, ch);
+      }
+      currentY += ch + 6;
+    }
+
+    // Table: Sumarios discriminados por Delito
+    currentY = ensurePdfSpace(doc, currentY, 26);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(30, 58, 138);
+    doc.text(`SUMARIOS DE PREVENCIÓN DISCRIMINADOS POR DELITO (Total Sumarios: ${denunciasSummary.sumarios})`, 14, currentY);
+
+    const totalDelitoMentions = delitoStats.reduce((acc, d) => acc + d.count, 0) || 1;
+    autoTable(doc, {
+      startY: currentY + 3,
+      head: [['Delito Imputado', 'Sumarios', 'Participación (%)', 'Con PPI']],
+      body: delitoStats.length > 0
+        ? delitoStats.map((d) => [
+            safeText(d.delito, 'Sin especificar'),
+            String(d.count),
+            `${Math.round((d.count / totalDelitoMentions) * 100)}%`,
+            String(d.conPpi ?? 0)
+          ])
+        : [['Sin delitos registrados en Sumarios de Prevención', '0', '0%', '0']],
+      theme: 'striped',
+      headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 7.5 },
+      styles: { fontSize: 7, cellPadding: 2 }
+    });
+
+    currentY = (doc as any).lastAutoTable.finalY + 7;
+
+    // Embedded Chart 5: Denuncias por Juzgado (Grouped Bars)
+    if (denunciasSummary.byJuzgado.length > 0) {
+      const jImg = renderGroupedBarsPng(
+        'Gráfico: Actuaciones de Denuncias por Juzgado',
+        ['Sumarios Prev.', 'Exptes. Jud.'],
+        ['#2563EB', '#4F46E5'],
+        denunciasSummary.byJuzgado.map((j) => ({
+          label: safeText(j.juzgado, 'Juzgado'),
+          v1: j.sumarios,
+          v2: j.expedientesJud
+        }))
+      );
+      if (jImg) {
+        const ch = 46;
+        currentY = ensurePdfSpace(doc, currentY, ch + 4);
+        drawChartInBox(doc, jImg, 14, currentY, contentW, ch);
+        currentY += ch + 6;
+      }
+    }
+
+    currentY = ensurePdfSpace(doc, currentY, 26);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
     doc.setTextColor(30, 58, 138);
@@ -533,8 +727,45 @@ export function generateExpedientesLogbookDoc(
     : defaultColHeaders
   ).map(c => c.header);
 
+  // Embedded statistical charts for Expedientes logbook
+  let tableStartY = startY;
+  if (list.length > 0) {
+    const pageW = doc.internal.pageSize.getWidth();
+    const contentW = pageW - 28;
+    const enTramite = list.filter((e) => e.estado === 'En Trámite').length;
+    const dilig = list.filter((e) => e.estado === 'Diligenciado' || e.estado === 'Elevado').length;
+    const otrosEst = Math.max(0, list.length - enTramite - dilig);
+    const reqCounts = new Map<string, number>();
+    list.forEach((e) => {
+      const r = safeText(e.tipoRequerimiento, 'Otros');
+      reqCounts.set(r, (reqCounts.get(r) || 0) + 1);
+    });
+    const reqArr = Array.from(reqCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([label, value], i) => ({ label, value, color: PDF_CHART_PALETTE[i % PDF_CHART_PALETTE.length] }));
+
+    const donutImg = renderDonutChartPng(
+      'Estado de Expedientes',
+      [
+        { label: 'En Trámite', value: enTramite, color: '#2563EB' },
+        { label: 'Diligenciados / Elevados', value: dilig, color: '#0D9488' },
+        ...(otrosEst > 0 ? [{ label: 'Otros Estados', value: otrosEst, color: '#64748B' }] : [])
+      ],
+      'CAUSAS'
+    );
+    const barsImg = renderHorizontalBarsPng('Distribución por Requerimiento', reqArr);
+
+    const chartH = 38;
+    const halfW = (contentW - 4) / 2;
+    if (donutImg && barsImg) {
+      drawChartInBox(doc, donutImg, 14, tableStartY, halfW, chartH);
+      drawChartInBox(doc, barsImg, 14 + halfW + 4, tableStartY, halfW, chartH);
+      tableStartY += chartH + 5;
+    }
+  }
+
   autoTable(doc, {
-    startY,
+    startY: tableStartY,
     head: [finalHeaders.length > 0 ? finalHeaders : ['Expediente/Año', 'Resumen']],
     body: rows.length > 0
       ? rows
@@ -561,7 +792,7 @@ export function generateExpedientesLogbookDoc(
     }
   });
 
-  drawSgpSignatureBlock(doc, config, (doc as any).lastAutoTable?.finalY || startY + 20);
+  drawSgpSignatureBlock(doc, config, (doc as any).lastAutoTable?.finalY || tableStartY + 20);
   return doc;
 }
 
@@ -604,6 +835,39 @@ export function generatePersonalRosterDoc(
     `Total de Efectivos: ${filtered.length} • Emisión: ${new Date().toLocaleDateString('es-AR')}`
   );
 
+  let rosterStartY = startY;
+  if (filtered.length > 0) {
+    const pageW = doc.internal.pageSize.getWidth();
+    const contentW = pageW - 28;
+    const activos = filtered.filter((p) => p.disponible).length;
+    const lic = filtered.length - activos;
+    const jerMap = new Map<string, number>();
+    filtered.forEach((p) => {
+      const j = safeText(p.jerarquia, 'Sin jerarquía');
+      jerMap.set(j, (jerMap.get(j) || 0) + 1);
+    });
+    const jerArr = Array.from(jerMap.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([label, value], i) => ({ label, value, color: PDF_CHART_PALETTE[i % PDF_CHART_PALETTE.length] }));
+
+    const donutImg = renderDonutChartPng(
+      'Situación de Revista',
+      [
+        { label: 'Activos / Disponibles', value: activos, color: '#0D9488' },
+        { label: 'Licencia / No Disp.', value: lic, color: '#D97706' }
+      ],
+      'EFECTIVOS'
+    );
+    const barsImg = renderHorizontalBarsPng('Distribución por Jerarquía', jerArr);
+    const chartH = 38;
+    const halfW = (contentW - 4) / 2;
+    if (donutImg && barsImg) {
+      drawChartInBox(doc, donutImg, 14, rosterStartY, halfW, chartH);
+      drawChartInBox(doc, barsImg, 14 + halfW + 4, rosterStartY, halfW, chartH);
+      rosterStartY += chartH + 5;
+    }
+  }
+
   const isGrouped = options?.discriminarGrupos === true;
 
   if (isGrouped && filtered.length > 0) {
@@ -615,7 +879,7 @@ export function generatePersonalRosterDoc(
       groupsMap.get(g)!.push(p);
     });
 
-    let currentY = startY;
+    let currentY = rosterStartY;
 
     Array.from(groupsMap.entries()).forEach(([grupoName, members]) => {
       // Group header bar
@@ -695,7 +959,7 @@ export function generatePersonalRosterDoc(
     });
 
     autoTable(doc, {
-      startY,
+      startY: rosterStartY,
       head: [['#', 'Plaza', 'Jerarquía', 'Apellido y Nombre', 'DNI', 'Céd. Prov.', 'Grupo / Guardia', 'Ingreso', 'Antigüedad', 'Situación', 'Armamento', 'Teléfono']],
       body: tableData.length > 0
         ? tableData
@@ -705,7 +969,7 @@ export function generatePersonalRosterDoc(
       styles: { fontSize: 6.5, cellPadding: 1.8 }
     });
 
-    drawSgpSignatureBlock(doc, config, (doc as any).lastAutoTable?.finalY || startY + 20);
+    drawSgpSignatureBlock(doc, config, (doc as any).lastAutoTable?.finalY || rosterStartY + 20);
   }
 
   return doc;
@@ -1522,8 +1786,27 @@ export function generateCharlasDoc(
     safeText(c.observaciones, '-')
   ]);
 
+  let charlasY = startY;
+  if (list.length > 0) {
+    const pageW = doc.internal.pageSize.getWidth();
+    const locMap = new Map<string, number>();
+    list.forEach((c) => {
+      const loc = safeText(c.localidad, 'Sin localidad');
+      locMap.set(loc, (locMap.get(loc) || 0) + 1);
+    });
+    const locItems = Array.from(locMap.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([label, value], i) => ({ label, value, color: PDF_CHART_PALETTE[i % PDF_CHART_PALETTE.length] }));
+    const chartImg = renderHorizontalBarsPng('Gráfico: Charlas Preventivas por Localidad', locItems);
+    if (chartImg) {
+      const ch = 36;
+      drawChartInBox(doc, chartImg, 14, charlasY, pageW - 28, ch);
+      charlasY += ch + 5;
+    }
+  }
+
   autoTable(doc, {
-    startY,
+    startY: charlasY,
     head: [['#', 'Fecha', 'Hora', 'Localidad', 'Lugar / Institución', 'Tema', 'Disertante Designado', 'Observaciones']],
     body: rows.length > 0 ? rows : [['-', '-', '-', '-', 'Sin actividades registradas', '-', '-', '-']],
     theme: 'grid',
@@ -1531,7 +1814,7 @@ export function generateCharlasDoc(
     styles: { fontSize: 7, cellPadding: 2 }
   });
 
-  drawSgpSignatureBlock(doc, config, (doc as any).lastAutoTable?.finalY || startY + 20);
+  drawSgpSignatureBlock(doc, config, (doc as any).lastAutoTable?.finalY || charlasY + 20);
   return doc;
 }
 
@@ -1603,7 +1886,28 @@ export function generateCuatrienioDoc(
     styles: { fontSize: 7, cellPadding: 2 }
   });
 
-  currentY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 8 : currentY + 25;
+  let afterCuatY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 6 : currentY + 20;
+  if (periods.length > 0) {
+    const pageW = doc.internal.pageSize.getWidth();
+    const cuatImg = renderGroupedBarsPng(
+      'Gráfico: Días Asignados vs Días Tomados por Período',
+      ['Días Asignados', 'Días Tomados'],
+      ['#1E3A8A', '#D97706'],
+      periods.map((p) => ({
+        label: `Período ${p.anio}`,
+        v1: p.diasAsignados ?? 0,
+        v2: p.diasTomados ?? 0
+      }))
+    );
+    if (cuatImg) {
+      const ch = 40;
+      afterCuatY = ensurePdfSpace(doc, afterCuatY, ch + 4);
+      drawChartInBox(doc, cuatImg, 14, afterCuatY, pageW - 28, ch);
+      afterCuatY += ch + 6;
+    }
+  }
+
+  currentY = ensurePdfSpace(doc, afterCuatY, 22);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(30, 58, 138);
@@ -1874,4 +2178,252 @@ export function exportTareasRealizadasReportPDF(
   const doc = generateTareasRealizadasReportDoc(config, tasks, stats, periodLabel, options);
   doc.save(`SGP_Tareas_Realizadas_${periodLabel.replace(/[^a-zA-Z0-9]/g, '_')}_${new Date().toISOString().slice(0, 10)}.pdf`);
 }
+
+/* =========================================================================================
+   11. DENUNCIAS Y EXPEDIENTES JUDICIALES REPORT (CON GRÁFICOS)
+   ========================================================================================= */
+
+export function generateDenunciasReportDoc(
+  config?: InstitutionalConfig,
+  denunciasList: DenunciaRegistro[] = [],
+  filterTitle = 'Informe Estadístico y Nómina de Denuncias y Expedientes',
+  options?: SgpPdfOptions
+): jsPDF {
+  const paperSize = options?.paperSize || 'a4';
+  const orientation = options?.orientation || 'landscape';
+  const doc = new jsPDF(orientation, 'mm', paperSize);
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const contentW = pageWidth - 28;
+  const list = Array.isArray(denunciasList) ? denunciasList : [];
+
+  let sumariosCount = 0;
+  let expedientesJudCount = 0;
+  let conPpiCount = 0;
+  let autoresDescCount = 0;
+
+  const delitoMap = new Map<string, { count: number; conPpi: number }>();
+  const juzgadoMap = new Map<string, { sumarios: number; expedientesJud: number; total: number }>();
+
+  list.forEach((d) => {
+    const isExpteJud = d.tipoDiligencia === 'Expediente Judicial';
+    const isPpi = Boolean(d.hasPpi || d.denunciados?.some((x) => x.esPersonalPolicial));
+    const hasDesc = Boolean(d.denunciados?.some((x) => x.autoresDesconocidos));
+
+    if (isExpteJud) expedientesJudCount++;
+    else {
+      sumariosCount++;
+      const delitos = Array.isArray(d.delitos) && d.delitos.length > 0 ? d.delitos : ['Sin delito especificado'];
+      delitos.forEach((delName) => {
+        const clean = safeText(delName, 'Sin delito especificado');
+        const prev = delitoMap.get(clean) || { count: 0, conPpi: 0 };
+        prev.count++;
+        if (isPpi) prev.conPpi++;
+        delitoMap.set(clean, prev);
+      });
+    }
+
+    if (isPpi) conPpiCount++;
+    if (hasDesc) autoresDescCount++;
+
+    const jName = safeText(d.juzgado, 'Sin juzgado consignado');
+    const jPrev = juzgadoMap.get(jName) || { sumarios: 0, expedientesJud: 0, total: 0 };
+    if (isExpteJud) jPrev.expedientesJud++;
+    else jPrev.sumarios++;
+    jPrev.total++;
+    juzgadoMap.set(jName, jPrev);
+  });
+
+  const delitoStats = Array.from(delitoMap.entries())
+    .map(([delito, v]) => ({ delito, count: v.count, conPpi: v.conPpi }))
+    .sort((a, b) => b.count - a.count);
+
+  const juzgadoStats = Array.from(juzgadoMap.entries())
+    .map(([juzgado, v]) => ({ juzgado, ...v }))
+    .sort((a, b) => b.total - a.total);
+
+  const startY = drawSgpHeader(
+    doc,
+    config,
+    'REPORTE ESTADÍSTICO — DENUNCIAS Y EXPEDIENTES',
+    `${filterTitle} • Total: ${list.length} | Sumarios Prev.: ${sumariosCount} | Exptes. Jud.: ${expedientesJudCount} • Emisión: ${new Date().toLocaleDateString('es-AR')}`
+  );
+
+  // KPIs Summary Table
+  autoTable(doc, {
+    startY,
+    head: [['Indicador del Módulo', 'Cantidad', 'Detalle Operativo']],
+    body: [
+      ['Total de Actuaciones Analizadas', String(list.length), filterTitle],
+      ['Sumarios de Prevención', String(sumariosCount), `Delitos discriminados: ${delitoStats.length} categorías`],
+      ['Expedientes Judiciales', String(expedientesJudCount), 'Oficios / Diligencias sin carátula de sumario'],
+      ['Con Personal Policial Involucrado (PPI)', String(conPpiCount), 'Sincronizados con Causas PPI'],
+      ['Con Autores Desconocidos', String(autoresDescCount), 'Actuaciones sin imputado identificado']
+    ],
+    theme: 'grid',
+    headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 7.5 },
+    styles: { fontSize: 7, cellPadding: 2 },
+    columnStyles: { 1: { cellWidth: 26, halign: 'center', fontStyle: 'bold' } }
+  });
+
+  let currentY = ((doc as any).lastAutoTable?.finalY || startY + 25) + 6;
+
+  // Charts row 1: Donut (Sumarios vs Exptes Jud) + Horizontal Bars (Sumarios por Delito)
+  const donutImg = renderDonutChartPng(
+    'Discriminación por Tipo de Diligencia',
+    [
+      { label: 'Sumarios de Prevención', value: sumariosCount, color: '#2563EB' },
+      { label: 'Expedientes Judiciales', value: expedientesJudCount, color: '#4F46E5' }
+    ],
+    'REGISTROS'
+  );
+  const delitosImg = renderHorizontalBarsPng(
+    'Sumarios Discriminados por Delito',
+    delitoStats.map((d, i) => ({
+      label: d.delito,
+      value: d.count,
+      color: PDF_CHART_PALETTE[i % PDF_CHART_PALETTE.length]
+    })),
+    'Sin delitos registrados'
+  );
+
+  if (donutImg || delitosImg) {
+    const ch = 44;
+    currentY = ensurePdfSpace(doc, currentY, ch + 5);
+    const halfW = (contentW - 4) / 2;
+    if (donutImg && delitosImg) {
+      drawChartInBox(doc, donutImg, 14, currentY, halfW, ch);
+      drawChartInBox(doc, delitosImg, 14 + halfW + 4, currentY, halfW, ch);
+    } else if (donutImg) {
+      drawChartInBox(doc, donutImg, 14, currentY, halfW, ch);
+    } else if (delitosImg) {
+      drawChartInBox(doc, delitosImg, 14, currentY, contentW, ch);
+    }
+    currentY += ch + 6;
+  }
+
+  // Table: Sumarios por Delito
+  const totalDelitoMentions = delitoStats.reduce((acc, d) => acc + d.count, 0) || 1;
+  currentY = ensurePdfSpace(doc, currentY, 24);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(30, 58, 138);
+  doc.text('I. SUMARIOS DE PREVENCIÓN DISCRIMINADOS POR DELITO', 14, currentY);
+
+  autoTable(doc, {
+    startY: currentY + 3,
+    head: [['Delito', 'Sumarios', 'Participación (%)', 'Con PPI']],
+    body: delitoStats.length > 0
+      ? delitoStats.map((d) => [
+          d.delito,
+          String(d.count),
+          `${Math.round((d.count / totalDelitoMentions) * 100)}%`,
+          String(d.conPpi)
+        ])
+      : [['Sin delitos registrados en sumarios', '0', '0%', '0']],
+    theme: 'striped',
+    headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 7.5 },
+    styles: { fontSize: 7, cellPadding: 2 }
+  });
+
+  currentY = ((doc as any).lastAutoTable?.finalY || currentY + 20) + 7;
+
+  // Chart row 2: Actuaciones por Juzgado (Grouped Bars)
+  if (juzgadoStats.length > 0) {
+    const jImg = renderGroupedBarsPng(
+      'Actuaciones por Juzgado (Sumarios vs Expedientes Judiciales)',
+      ['Sumarios Prev.', 'Exptes. Jud.'],
+      ['#2563EB', '#4F46E5'],
+      juzgadoStats.map((j) => ({
+        label: j.juzgado,
+        v1: j.sumarios,
+        v2: j.expedientesJud
+      }))
+    );
+    if (jImg) {
+      const ch = 46;
+      currentY = ensurePdfSpace(doc, currentY, ch + 5);
+      drawChartInBox(doc, jImg, 14, currentY, contentW, ch);
+      currentY += ch + 6;
+    }
+  }
+
+  currentY = ensurePdfSpace(doc, currentY, 24);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(30, 58, 138);
+  doc.text('II. DISTRIBUCIÓN POR JUZGADO INTERVINIENTE', 14, currentY);
+
+  autoTable(doc, {
+    startY: currentY + 3,
+    head: [['Juzgado Interviniente', 'Sumarios de Prevención', 'Expedientes Judiciales', 'Total']],
+    body: juzgadoStats.length > 0
+      ? juzgadoStats.map((j) => [j.juzgado, String(j.sumarios), String(j.expedientesJud), String(j.total)])
+      : [['Sin juzgados registrados', '0', '0', '0']],
+    theme: 'striped',
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 7.5 },
+    styles: { fontSize: 7, cellPadding: 2 }
+  });
+
+  currentY = ((doc as any).lastAutoTable?.finalY || currentY + 20) + 7;
+  currentY = ensurePdfSpace(doc, currentY, 28);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(30, 58, 138);
+  doc.text(`III. NÓMINA DETALLADA DE ACTUACIONES (${list.length})`, 14, currentY);
+
+  const detailRows = list.map((item) => {
+    const isSumario = item.tipoDiligencia === 'Sumario de Prevención';
+    const delitosTxt = isSumario && Array.isArray(item.delitos) && item.delitos.length > 0
+      ? `Delitos: ${item.delitos.join(', ')}\n`
+      : '';
+    const caratulaTxt = isSumario ? safeText(item.caratula, '-') : '(Expte. Judicial sin carátula)';
+    const denName = [item.denunciante?.apellido, item.denunciante?.nombre].filter(Boolean).join(', ') || '-';
+    const denFull = item.denunciante?.dni ? `${denName}\nDNI ${item.denunciante.dni}` : denName;
+    const denunciadosStr = (item.denunciados || [])
+      .map((d) => {
+        if (d.autoresDesconocidos) return 'Autores Desconocidos';
+        const base = `${[d.apellido, d.nombre].filter(Boolean).join(', ') || 'Sin nombre'}${d.dni ? ` (DNI ${d.dni})` : ''}`;
+        return d.esPersonalPolicial ? `${base} [PPI: ${d.jerarquia || ''}]` : base;
+      })
+      .join(' | ');
+    const resumenParts = [
+      safeText(item.resumen, ''),
+      item.aiEncuadreLegal ? `Encuadre: ${item.aiEncuadreLegal}` : ''
+    ].filter(Boolean);
+
+    return [
+      safeText(item.fecha, '-'),
+      isSumario ? 'Sumario Prev.' : 'Expte. Jud.',
+      `N° ${item.nroActuacion}/${item.anio}${item.letras ? ` ${item.letras}` : ''}`,
+      `${delitosTxt}${caratulaTxt}`,
+      safeText(item.juzgado, '-'),
+      denFull,
+      denunciadosStr || '-',
+      resumenParts.join('\n') || '-'
+    ];
+  });
+
+  autoTable(doc, {
+    startY: currentY + 3,
+    head: [['Fecha', 'Tipo', 'N° / Año / Letras', 'Delitos / Carátula', 'Juzgado', 'Denunciante', 'Denunciado(s)', 'Resumen / Encuadre Legal']],
+    body: detailRows.length > 0 ? detailRows : [['-', '-', '-', 'Sin registros en el filtro aplicado', '-', '-', '-', '-']],
+    theme: 'grid',
+    headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 7, fontStyle: 'bold' },
+    styles: { fontSize: orientation === 'portrait' ? 5.5 : 6.4, cellPadding: 1.8, overflow: 'linebreak' }
+  });
+
+  drawSgpSignatureBlock(doc, config, (doc as any).lastAutoTable?.finalY || currentY + 20);
+  return doc;
+}
+
+export function exportDenunciasReportPDF(
+  config?: InstitutionalConfig,
+  denunciasList: DenunciaRegistro[] = [],
+  filterTitle = 'Informe Estadístico y Nómina de Denuncias y Expedientes',
+  options?: SgpPdfOptions
+) {
+  const doc = generateDenunciasReportDoc(config, denunciasList, filterTitle, options);
+  doc.save(`SGP_Denuncias_y_Expedientes_${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
 

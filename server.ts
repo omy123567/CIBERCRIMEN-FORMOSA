@@ -9,8 +9,43 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import Database from 'better-sqlite3';
 import QRCode from 'qrcode';
+import { GoogleGenAI, Type } from '@google/genai';
 import { initialCatalogsList, initialInstitutionalConfig, initialSgpBackup } from './src/db/sgpInitialData.ts';
 import { SisPolDelegacion, SisPolUser } from './src/types/sgp.ts';
+
+function getGeminiAiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build'
+      }
+    }
+  });
+}
+
+function isAllowedPublicUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+    if (host === '::1' || host === '[::1]') return false;
+    const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4Match) {
+      const [_, a, b] = ipv4Match.map(Number);
+      if (a === 0 || a === 10 || a === 127) return false;
+      if (a === 169 && b === 254) return false;
+      if (a === 172 && b >= 16 && b <= 31) return false;
+      if (a === 192 && b === 168) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -203,11 +238,15 @@ function initializeSchema() {
       nroActuacion TEXT NOT NULL,
       anio TEXT NOT NULL,
       letras TEXT,
+      delitosJson TEXT,
       caratula TEXT,
       juzgado TEXT NOT NULL,
       denuncianteJson TEXT NOT NULL,
       denunciadosJson TEXT NOT NULL,
       resumen TEXT,
+      contenidoDenuncia TEXT,
+      reglamentacionesJson TEXT,
+      aiEncuadreLegal TEXT,
       hasPpi INTEGER NOT NULL DEFAULT 0,
       delegacionId INTEGER NOT NULL,
       createdAt TEXT,
@@ -370,7 +409,11 @@ function initializeSchema() {
     'ALTER TABLE expedientes ADD COLUMN horaElevacion TEXT',
     'ALTER TABLE expedientes ADD COLUMN nroNotaElevacion TEXT',
     'ALTER TABLE expedientes ADD COLUMN personalRecibeAjeno TEXT',
-    'ALTER TABLE expedientes ADD COLUMN observaciones TEXT'
+    'ALTER TABLE expedientes ADD COLUMN observaciones TEXT',
+    'ALTER TABLE denuncias ADD COLUMN delitosJson TEXT',
+    'ALTER TABLE denuncias ADD COLUMN contenidoDenuncia TEXT',
+    'ALTER TABLE denuncias ADD COLUMN reglamentacionesJson TEXT',
+    'ALTER TABLE denuncias ADD COLUMN aiEncuadreLegal TEXT'
   ];
   for (const sql of granularCols) {
     try { db.exec(sql); } catch {}
@@ -560,45 +603,6 @@ function initializeSchema() {
         allowedModules: allModules,
         allowedDelegacionIds: [1, 2, 3, 4, 5],
         canAdminModules: true
-      },
-      {
-        id: 2,
-        nombreApellido: 'Crio. Insp. Lic. Gómez, Roberto M.',
-        email: 'pol.delgcrimlagunablanca@formosa.gov.ar',
-        username: 'admin.lb',
-        password: 'policia2026',
-        rol: 'Administrador',
-        delegacionId: 1,
-        canDelete: true,
-        allowedModules: allModules.filter(m => m !== 'modulos'),
-        allowedDelegacionIds: [1, 2, 3, 4, 5],
-        canAdminModules: false
-      },
-      {
-        id: 3,
-        nombreApellido: 'Cabo 1° Sosa, Andrea Beatríz',
-        email: 'andrea.sosa@formosa.gov.ar',
-        username: 'operador.lb',
-        password: 'operador123',
-        rol: 'Operador',
-        delegacionId: 1,
-        canDelete: false,
-        allowedModules: ['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
-        allowedDelegacionIds: [1],
-        canAdminModules: false
-      },
-      {
-        id: 4,
-        nombreApellido: 'Comisario Villamayor, Carlos',
-        email: 'pol.delgcrimclorinda@formosa.gov.ar',
-        username: 'admin.clorinda',
-        password: 'policia2026',
-        rol: 'Administrador',
-        delegacionId: 2,
-        canDelete: true,
-        allowedModules: allModules.filter(m => m !== 'modulos'),
-        allowedDelegacionIds: [1, 2, 3, 4, 5],
-        canAdminModules: false
       }
     ];
 
@@ -641,33 +645,44 @@ function initializeSchema() {
     }
   }
 
-  // Ensure admin user exists with hashed password
+  // One-time idempotent cleanup: remove all users except 'superadmin' so administrator creates them manually
   try {
-    const adminExists = db.prepare('SELECT id FROM users WHERE username = ?').get('admin');
-    if (!adminExists) {
-      const allModules = [
-        'dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas',
-        'personal', 'licencias', 'moviles', 'recargos', 'charlas',
-        'membrete', 'catalogos', 'respaldos', 'usuarios', 'modulos'
-      ];
-      db.prepare(`
-        INSERT INTO users (username, email, password, nombreApellido, rol, delegacionId, canDelete, allowedModules, allowedDelegacionIds, canAdminModules)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        'admin',
-        'admin@sisdic.gob.ar',
-        hashPassword('adminpassword'),
-        'Administrador General S.I.S.D.I.C.',
-        'superusuario',
-        1,
-        1,
-        JSON.stringify(allModules),
-        JSON.stringify([1, 2, 3, 4, 5]),
-        1
+    const cleanupDone = db.prepare("SELECT valueJson FROM app_settings WHERE key = 'cleanup_only_superadmin_user_v1'").get();
+    if (!cleanupDone) {
+      const superExists = db.prepare("SELECT id FROM users WHERE LOWER(username) = 'superadmin'").get();
+      if (!superExists) {
+        const allModules = [
+          'dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas',
+          'personal', 'licencias', 'moviles', 'recargos', 'charlas',
+          'membrete', 'catalogos', 'respaldos', 'usuarios', 'modulos'
+        ];
+        db.prepare(`
+          INSERT INTO users (username, email, password, nombreApellido, rol, delegacionId, canDelete, allowedModules, allowedDelegacionIds, canAdminModules)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          'superadmin',
+          'superadmin.dgpc@formosa.gov.ar',
+          hashPassword('admin123'),
+          'Superintendente Forense D.G.P.C.',
+          'superusuario',
+          1,
+          1,
+          JSON.stringify(allModules),
+          JSON.stringify([1, 2, 3, 4, 5]),
+          1
+        );
+      }
+
+      db.prepare("DELETE FROM users WHERE LOWER(username) != 'superadmin'").run();
+      db.prepare('DELETE FROM sessions WHERE userId NOT IN (SELECT id FROM users)').run();
+      db.prepare('DELETE FROM two_factor_challenges WHERE userId NOT IN (SELECT id FROM users)').run();
+      db.prepare('DELETE FROM trusted_devices WHERE userId NOT IN (SELECT id FROM users)').run();
+      db.prepare("INSERT INTO app_settings (key, valueJson) VALUES ('cleanup_only_superadmin_user_v1', ?)").run(
+        JSON.stringify({ at: new Date().toISOString() })
       );
     }
   } catch (err) {
-    console.warn('[Admin user check]:', err);
+    console.warn('[Superadmin-only user cleanup warning]:', err);
   }
 
   // One-time idempotent migration to grant 'denuncias' to existing roles & users with 'expedientes' (or admins)
@@ -720,6 +735,24 @@ function initializeSchema() {
     }
   } catch (err) {
     console.warn('[Password Migration Warning]:', err);
+  }
+
+  // One-time idempotent seed for default 'Delitos' catalog (Estafa, Defraudación)
+  try {
+    const delitosSeeded = db.prepare("SELECT valueJson FROM app_settings WHERE key = 'seed_default_delitos_catalog_v1'").get();
+    if (!delitosSeeded) {
+      const existingDelitos = db.prepare("SELECT count(*) as count FROM dynamic_catalogs WHERE category = 'Delitos'").get() as { count: number };
+      if (existingDelitos.count === 0) {
+        const insCat = db.prepare('INSERT INTO dynamic_catalogs (category, value, delegacionId) VALUES (?, ?, NULL)');
+        insCat.run('Delitos', 'Estafa');
+        insCat.run('Delitos', 'Defraudación');
+      }
+      db.prepare("INSERT INTO app_settings (key, valueJson) VALUES ('seed_default_delitos_catalog_v1', ?)").run(
+        JSON.stringify({ at: new Date().toISOString() })
+      );
+    }
+  } catch (err) {
+    console.warn('[Delitos Catalog Seed Warning]:', err);
   }
 
   // Seed default series numerario if empty
@@ -4235,6 +4268,8 @@ function setupApiRoutes(app: express.Express) {
   const parseDenunciaRow = (row: any) => {
     let denunciante = { apellido: '', nombre: '', dni: '', ocupacion: '', domicilio: '' };
     let denunciados: any[] = [];
+    let delitos: string[] = [];
+    let reglamentaciones: any[] = [];
     try {
       const parsed = typeof row.denuncianteJson === 'string' ? JSON.parse(row.denuncianteJson) : row.denuncianteJson;
       if (parsed && typeof parsed === 'object') {
@@ -4253,18 +4288,35 @@ function setupApiRoutes(app: express.Express) {
         denunciados = parsedList;
       }
     } catch {}
+    try {
+      const parsedDelitos = typeof row.delitosJson === 'string' ? JSON.parse(row.delitosJson) : row.delitosJson;
+      if (Array.isArray(parsedDelitos)) {
+        delitos = parsedDelitos.map((x: any) => String(x || '').trim()).filter(Boolean);
+      }
+    } catch {}
+    try {
+      const parsedRegs = typeof row.reglamentacionesJson === 'string' ? JSON.parse(row.reglamentacionesJson) : row.reglamentacionesJson;
+      if (Array.isArray(parsedRegs)) {
+        reglamentaciones = parsedRegs;
+      }
+    } catch {}
+    const isExpteJud = row.tipoDiligencia === 'Expediente Judicial';
     return {
       id: row.id,
       fecha: row.fecha || '',
-      tipoDiligencia: row.tipoDiligencia === 'Expediente Judicial' ? 'Expediente Judicial' : 'Sumario de Prevención',
+      tipoDiligencia: isExpteJud ? 'Expediente Judicial' : 'Sumario de Prevención',
       nroActuacion: row.nroActuacion || '',
       anio: row.anio || '',
       letras: row.letras || '',
-      caratula: row.tipoDiligencia === 'Expediente Judicial' ? '' : (row.caratula || ''),
+      delitos: isExpteJud ? [] : delitos,
+      caratula: isExpteJud ? '' : (row.caratula || ''),
       juzgado: row.juzgado || '',
       denunciante,
       denunciados,
       resumen: row.resumen || '',
+      contenidoDenuncia: row.contenidoDenuncia || '',
+      reglamentaciones,
+      aiEncuadreLegal: row.aiEncuadreLegal || '',
       hasPpi: Boolean(row.hasPpi) || denunciados.some((d: any) => Boolean(d?.esPersonalPolicial)),
       delegacionId: Number(row.delegacionId) || 1,
       createdAt: row.createdAt,
@@ -4289,6 +4341,12 @@ function setupApiRoutes(app: express.Express) {
     if (!fecha || !nroActuacion || !anio || !juzgado) {
       return { error: 'Fecha, N°, Año y Juzgado son campos obligatorios.' };
     }
+
+    const rawDelitos = Array.isArray(body?.delitos) ? body.delitos : [];
+    const delitos: string[] = tipoDiligencia === 'Expediente Judicial'
+      ? []
+      : Array.from(new Set(rawDelitos.map((x: any) => String(x || '').trim()).filter(Boolean)));
+
     const caratula = tipoDiligencia === 'Expediente Judicial' ? '' : String(body?.caratula || '').trim();
     if (tipoDiligencia === 'Sumario de Prevención' && !caratula) {
       return { error: 'La Carátula es obligatoria para Sumarios de Prevención.' };
@@ -4321,8 +4379,25 @@ function setupApiRoutes(app: express.Express) {
       };
     });
 
+    const rawRegs = Array.isArray(body?.reglamentaciones) ? body.reglamentaciones : [];
+    const reglamentaciones = rawRegs.slice(0, 10).map((r: any, idx: number) => {
+      const tipo = r?.tipo === 'url' ? 'url' : r?.tipo === 'texto' ? 'texto' : 'archivo';
+      const rawUrl = r?.url ? String(r.url).trim() : '';
+      const safeUrl = tipo === 'url' && rawUrl && isAllowedPublicUrl(rawUrl) ? rawUrl : '';
+      return {
+        id: String(r?.id || `reg-${idx + 1}`),
+        tipo,
+        titulo: String(r?.titulo || safeUrl || 'Reglamentación adjunta').trim().slice(0, 200),
+        url: safeUrl || undefined,
+        contenido: r?.contenido ? String(r.contenido).slice(0, 3_500_000) : undefined,
+        mimeType: r?.mimeType ? String(r.mimeType).slice(0, 100) : undefined
+      };
+    });
+
     const hasPpi = denunciados.some((d: any) => d.esPersonalPolicial) ? 1 : 0;
     const resumen = String(body?.resumen || '').trim();
+    const contenidoDenuncia = String(body?.contenidoDenuncia || '').trim().slice(0, 100_000);
+    const aiEncuadreLegal = String(body?.aiEncuadreLegal || '').trim().slice(0, 20_000);
     const delegacionId = Number(body?.delegacionId) || fallbackDelId || 1;
 
     return {
@@ -4332,16 +4407,200 @@ function setupApiRoutes(app: express.Express) {
         nroActuacion,
         anio,
         letras,
+        delitosJson: JSON.stringify(delitos),
         caratula,
         juzgado,
         denuncianteJson: JSON.stringify(denunciante),
         denunciadosJson: JSON.stringify(denunciados),
         resumen,
+        contenidoDenuncia,
+        reglamentacionesJson: JSON.stringify(reglamentaciones),
+        aiEncuadreLegal,
         hasPpi,
         delegacionId
       }
     };
   };
+
+  const aiAnalyzeLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Demasiadas solicitudes de análisis con IA. Aguarde unos segundos e intente nuevamente.' }
+  });
+
+  app.post('/api/denuncias/ai-analyze', requireAuth, aiAnalyzeLimiter, async (req: AuthedRequest, res: Response) => {
+    try {
+      const actor = req.authUser!;
+      if (actor.readOnly || (!actor.canCreate && !actor.canEdit)) {
+        return res.status(403).json({ error: 'Su rol no tiene permisos para utilizar la asistencia de carga.' });
+      }
+
+      const ai = getGeminiAiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: 'La clave de IA (GEMINI_API_KEY) no está configurada en el servidor. Configúrela en el panel de secretos o entorno del servidor.'
+        });
+      }
+
+      const b = req.body || {};
+      const contenidoDenuncia = String(b.contenidoDenuncia || '').trim().slice(0, 80_000);
+      const tipoDiligencia = b.tipoDiligencia === 'Expediente Judicial' ? 'Expediente Judicial' : 'Sumario de Prevención';
+      const availableDelitos: string[] = Array.isArray(b.availableDelitos)
+        ? b.availableDelitos.map((x: any) => String(x || '').trim()).filter(Boolean)
+        : ['Estafa', 'Defraudación'];
+      const currentDelitos: string[] = Array.isArray(b.selectedDelitos)
+        ? b.selectedDelitos.map((x: any) => String(x || '').trim()).filter(Boolean)
+        : [];
+
+      let rawRegs: any[] = Array.isArray(b.reglamentaciones) ? b.reglamentaciones.slice(0, 12) : [];
+      if (rawRegs.length === 0) {
+        try {
+          const storedRow = db.prepare("SELECT valueJson FROM app_settings WHERE key = 'denuncias_reglamentaciones'").get() as { valueJson: string } | undefined;
+          if (storedRow?.valueJson) {
+            const parsedRegs = JSON.parse(storedRow.valueJson);
+            if (Array.isArray(parsedRegs)) rawRegs = parsedRegs.slice(0, 12);
+          }
+        } catch {
+          // ignore malformed stored settings
+        }
+      }
+      const validatedUrls: string[] = [];
+      const parts: any[] = [];
+      const textNotes: string[] = [];
+
+      for (const r of rawRegs) {
+        if (r?.tipo === 'url' && r?.url) {
+          const urlStr = String(r.url).trim();
+          if (!isAllowedPublicUrl(urlStr)) {
+            return res.status(400).json({
+              error: `URL no permitida o inválida: ${urlStr}. Solo se admiten URLs públicas http/https.`
+            });
+          }
+          validatedUrls.push(urlStr);
+        } else if (r?.contenido) {
+          const contStr = String(r.contenido);
+          const titulo = String(r.titulo || 'Documento adjunto').slice(0, 120);
+          const dataUrlMatch = contStr.match(/^data:([^;]+);base64,(.+)$/);
+          if (dataUrlMatch) {
+            const mimeType = dataUrlMatch[1];
+            const base64Data = dataUrlMatch[2];
+            if (
+              mimeType === 'application/pdf' ||
+              mimeType.startsWith('image/') ||
+              mimeType.startsWith('text/')
+            ) {
+              parts.push({
+                inlineData: {
+                  mimeType,
+                  data: base64Data
+                }
+              });
+              textNotes.push(`Documento/Reglamentación adjunta: ${titulo} (${mimeType})`);
+            }
+          } else {
+            textNotes.push(`--- REGLAMENTACIÓN / TEXTO ADJUNTO: ${titulo} ---\n${contStr.slice(0, 30_000)}`);
+          }
+        }
+      }
+
+      if (!contenidoDenuncia && parts.length === 0 && validatedUrls.length === 0 && textNotes.length === 0) {
+        return res.status(400).json({
+          error: 'Ingrese el contenido de la denuncia o anexe un documento/URL reglamentaria para analizar.'
+        });
+      }
+
+      const systemPrompt = `Eres un asesor jurídico policial y pericial argentino especializado en el Código Penal de la Nación Argentina, la Ley 26.388 de Delitos Informáticos, el Código Procesal Penal de la Provincia de Formosa y normativas reglamentarias aplicables.
+Tu tarea es analizar el relato o contenido de una denuncia junto con las reglamentaciones o enlaces provistos y producir:
+1) "caratulaSugerida": Carátula formal policial/judicial en español (mayúsculas estándar policiales, por ejemplo: "P.S.I. ARTS. 172 Y 173 INC. 16 DEL CÓDIGO PENAL (ESTAFA Y DEFRAUDACIÓN INFORMÁTICA)" o similar según corresponda).
+2) "delitosSugeridos": Lista corta de figuras delictivas aplicables (por ejemplo: ["Estafa", "Defraudación"]). Prioriza coincidir exactamente con los nombres del catálogo disponible cuando apliquen: ${JSON.stringify(availableDelitos)}.
+3) "encuadreLegal": Fundamentación normativa precisa citando artículos del Código Penal Argentino, leyes complementarias (ej. Ley 26.388) y las reglamentaciones o URLs anexadas si corresponden.
+4) "resumenHecho": Resumen objetivo, claro, formal y circunstanciado de lo ocurrido (fecha aproximada/modalidad/perjuicio/maniobra/actores mencionados), listo para asentarse en el campo Resumen del Sumario o Expediente.
+5) "observacionesTecnicas": Recomendaciones breves de diligencias o preservación de evidencia digital/documental si aplica.`;
+
+      const userPrompt = [
+        `Tipo de actuación: ${tipoDiligencia}`,
+        currentDelitos.length > 0 ? `Delitos ya seleccionados por el operador: ${currentDelitos.join(', ')}` : '',
+        contenidoDenuncia ? `CONTENIDO DE LA DENUNCIA:\n${contenidoDenuncia}` : '',
+        textNotes.length > 0 ? `ANEXOS Y REGLAMENTACIONES:\n${textNotes.join('\n\n')}` : '',
+        validatedUrls.length > 0
+          ? `URLS DE REGLAMENTACIÓN / NORMATIVA A CONSULTAR:\n${validatedUrls.map((u) => `- ${u}`).join('\n')}`
+          : '',
+        validatedUrls.length > 0
+          ? 'Responde EXCLUSIVAMENTE con un objeto JSON válido con las claves exactas: "caratulaSugerida" (string), "delitosSugeridos" (string[]), "encuadreLegal" (string), "resumenHecho" (string), "observacionesTecnicas" (string).'
+          : ''
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      parts.push({ text: userPrompt });
+
+      const config: any = {
+        systemInstruction: systemPrompt
+      };
+
+      if (validatedUrls.length > 0) {
+        config.tools = [{ urlContext: {} }];
+      } else {
+        config.responseMimeType = 'application/json';
+        config.responseSchema = {
+          type: Type.OBJECT,
+          properties: {
+            caratulaSugerida: { type: Type.STRING, description: 'Carátula formal del Sumario de Prevención' },
+            delitosSugeridos: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Delitos aplicables según Código Penal y catálogo'
+            },
+            encuadreLegal: { type: Type.STRING, description: 'Artículos del Código Penal y reglamentaciones aplicables' },
+            resumenHecho: { type: Type.STRING, description: 'Resumen formal y objetivo de los hechos denunciados' },
+            observacionesTecnicas: { type: Type.STRING, description: 'Sugerencias técnicas o periciales breves' }
+          },
+          required: ['caratulaSugerida', 'delitosSugeridos', 'encuadreLegal', 'resumenHecho']
+        };
+      }
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config
+      });
+
+      const rawText = (response.text || '').trim();
+      let parsedJson: any = null;
+      try {
+        parsedJson = JSON.parse(rawText);
+      } catch {
+        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          parsedJson = JSON.parse(jsonMatch[0]);
+        }
+      }
+
+      if (!parsedJson || typeof parsedJson !== 'object') {
+        return res.status(502).json({
+          error: 'La respuesta del modelo de IA no tuvo el formato estructurado esperado. Intente nuevamente.'
+        });
+      }
+
+      res.json({
+        caratulaSugerida: String(parsedJson.caratulaSugerida || '').trim(),
+        delitosSugeridos: Array.isArray(parsedJson.delitosSugeridos)
+          ? parsedJson.delitosSugeridos.map((x: any) => String(x || '').trim()).filter(Boolean)
+          : [],
+        encuadreLegal: String(parsedJson.encuadreLegal || '').trim(),
+        resumenHecho: String(parsedJson.resumenHecho || '').trim(),
+        observacionesTecnicas: String(parsedJson.observacionesTecnicas || '').trim()
+      });
+    } catch (err: any) {
+      console.error('[POST /api/denuncias/ai-analyze error]:', err?.message || err);
+      const status = Number(err?.status) || 500;
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: err?.message || 'Error al procesar el análisis con IA.'
+      });
+    }
+  });
 
   app.get('/api/denuncias', requireAuth, (req: AuthedRequest, res: Response) => {
     const reqDelId = req.query.delegacionId ? Number(req.query.delegacionId) : null;
@@ -4364,13 +4623,15 @@ function setupApiRoutes(app: express.Express) {
       const now = new Date().toISOString();
       const info = db.prepare(`
         INSERT OR REPLACE INTO denuncias (
-          id, fecha, tipoDiligencia, nroActuacion, anio, letras, caratula, juzgado,
-          denuncianteJson, denunciadosJson, resumen, hasPpi, delegacionId, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, fecha, tipoDiligencia, nroActuacion, anio, letras, delitosJson, caratula, juzgado,
+          denuncianteJson, denunciadosJson, resumen, contenidoDenuncia, reglamentacionesJson, aiEncuadreLegal,
+          hasPpi, delegacionId, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         req.body?.id || null,
-        d.fecha, d.tipoDiligencia, d.nroActuacion, d.anio, d.letras, d.caratula, d.juzgado,
-        d.denuncianteJson, d.denunciadosJson, d.resumen, d.hasPpi, d.delegacionId,
+        d.fecha, d.tipoDiligencia, d.nroActuacion, d.anio, d.letras, d.delitosJson, d.caratula, d.juzgado,
+        d.denuncianteJson, d.denunciadosJson, d.resumen, d.contenidoDenuncia, d.reglamentacionesJson, d.aiEncuadreLegal,
+        d.hasPpi, d.delegacionId,
         req.body?.createdAt || now,
         now
       );
@@ -4396,12 +4657,14 @@ function setupApiRoutes(app: express.Express) {
       const now = new Date().toISOString();
       db.prepare(`
         UPDATE denuncias SET
-          fecha = ?, tipoDiligencia = ?, nroActuacion = ?, anio = ?, letras = ?, caratula = ?, juzgado = ?,
-          denuncianteJson = ?, denunciadosJson = ?, resumen = ?, hasPpi = ?, delegacionId = ?, updatedAt = ?
+          fecha = ?, tipoDiligencia = ?, nroActuacion = ?, anio = ?, letras = ?, delitosJson = ?, caratula = ?, juzgado = ?,
+          denuncianteJson = ?, denunciadosJson = ?, resumen = ?, contenidoDenuncia = ?, reglamentacionesJson = ?, aiEncuadreLegal = ?,
+          hasPpi = ?, delegacionId = ?, updatedAt = ?
         WHERE id = ?
       `).run(
-        d.fecha, d.tipoDiligencia, d.nroActuacion, d.anio, d.letras, d.caratula, d.juzgado,
-        d.denuncianteJson, d.denunciadosJson, d.resumen, d.hasPpi, d.delegacionId, now, id
+        d.fecha, d.tipoDiligencia, d.nroActuacion, d.anio, d.letras, d.delitosJson, d.caratula, d.juzgado,
+        d.denuncianteJson, d.denunciadosJson, d.resumen, d.contenidoDenuncia, d.reglamentacionesJson, d.aiEncuadreLegal,
+        d.hasPpi, d.delegacionId, now, id
       );
       res.json({ success: true });
     } catch (err: any) {
@@ -4551,6 +4814,87 @@ function setupApiRoutes(app: express.Express) {
       const modules = req.body;
       db.prepare("INSERT INTO app_settings (key, valueJson) VALUES ('nav_modules', ?) ON CONFLICT(key) DO UPDATE SET valueJson = excluded.valueJson").run(JSON.stringify(modules));
       return res.json({ success: true });
+    } catch (e: any) {
+      return res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Denuncias Module Base Reglamentaciones / Normativas Endpoints
+  app.get('/api/settings/denuncias-reglamentaciones', requireAuth, (_req: Request, res: Response) => {
+    try {
+      const row = db.prepare("SELECT valueJson FROM app_settings WHERE key = 'denuncias_reglamentaciones'").get() as { valueJson: string } | undefined;
+      if (row && row.valueJson) {
+        const parsed = JSON.parse(row.valueJson);
+        return res.json(Array.isArray(parsed) ? parsed : []);
+      }
+      return res.json([]);
+    } catch (e: any) {
+      return res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post('/api/settings/denuncias-reglamentaciones', requireAuth, (req: AuthedRequest, res: Response) => {
+    const actor = req.authUser!;
+    if (actor.readOnly || (!actor.canCreate && !actor.canEdit && actor.rol !== 'superusuario')) {
+      return res.status(403).json({ error: 'Sin permisos para administrar reglamentaciones y normativas.' });
+    }
+    try {
+      const rawList = Array.isArray(req.body) ? req.body : req.body?.reglamentaciones;
+      if (!Array.isArray(rawList)) {
+        return res.status(400).json({ error: 'Formato inválido: se esperaba una lista de reglamentaciones.' });
+      }
+      if (rawList.length > 12) {
+        return res.status(400).json({ error: 'Se admite un máximo de 12 reglamentaciones o enlaces base.' });
+      }
+
+      const sanitized: any[] = [];
+      for (let idx = 0; idx < rawList.length; idx++) {
+        const r = rawList[idx] || {};
+        const tipo = r.tipo === 'url' ? 'url' : r.tipo === 'texto' ? 'texto' : 'archivo';
+        if (tipo === 'url') {
+          const urlStr = String(r.url || '').trim();
+          if (!isAllowedPublicUrl(urlStr)) {
+            return res.status(400).json({
+              error: `URL no permitida o inválida: ${urlStr || '(vacía)'}. Solo se admiten URLs públicas http/https.`
+            });
+          }
+          sanitized.push({
+            id: String(r.id || `reg-url-${idx + 1}`).slice(0, 80),
+            tipo: 'url',
+            titulo: String(r.titulo || urlStr).trim().slice(0, 200),
+            url: urlStr
+          });
+        } else {
+          const contenido = r.contenido ? String(r.contenido).slice(0, 7_500_000) : '';
+          if (!contenido) continue;
+          sanitized.push({
+            id: String(r.id || `reg-${idx + 1}`).slice(0, 80),
+            tipo,
+            titulo: String(r.titulo || 'Reglamentación adjunta').trim().slice(0, 200),
+            contenido,
+            mimeType: r.mimeType ? String(r.mimeType).slice(0, 120) : undefined
+          });
+        }
+      }
+
+      db.prepare("INSERT INTO app_settings (key, valueJson) VALUES ('denuncias_reglamentaciones', ?) ON CONFLICT(key) DO UPDATE SET valueJson = excluded.valueJson")
+        .run(JSON.stringify(sanitized));
+
+      recordAuditLog({
+        categoria: 'SISTEMA',
+        operacion: 'ACTUALIZAR_REGLAMENTACIONES_DENUNCIAS',
+        modulo: 'Denuncias y Expedientes',
+        entidad: 'app_settings',
+        entidadId: 'denuncias_reglamentaciones',
+        descripcion: `Actualizó ${sanitized.length} reglamentación(es)/normativa(s) base para el módulo Denuncias y Expedientes`,
+        usuario: actor.username,
+        usuarioNombre: actor.nombreApellido,
+        usuarioRol: actor.rol,
+        delegacionId: actor.delegacionId,
+        ipAddress: getClientIp(req)
+      });
+
+      return res.json({ success: true, reglamentaciones: sanitized });
     } catch (e: any) {
       return res.status(500).json({ error: e.message });
     }
@@ -5395,9 +5739,11 @@ async function startServer() {
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (
       req.path.startsWith('/api/expedientes') ||
+      req.path.startsWith('/api/denuncias') ||
       req.path.startsWith('/api/personal') ||
       req.path.startsWith('/api/institutional-config') ||
-      req.path.startsWith('/api/maintenance/restore-period')
+      req.path.startsWith('/api/maintenance/restore-period') ||
+      req.path.startsWith('/api/settings/denuncias-reglamentaciones')
     ) {
       return largeJsonParser(req, res, next);
     }

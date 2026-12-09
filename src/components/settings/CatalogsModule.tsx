@@ -15,6 +15,7 @@ interface CatalogsModuleProps {
 
 const REQUIRED_CATEGORIES = [
   'Juzgado',
+  'Delitos',
   'Dependencias',
   'Requerimiento',
   'Oficio',
@@ -91,7 +92,7 @@ export const CatalogsModule: React.FC<CatalogsModuleProps> = ({
             <span>Configuración & Catálogos Dinámicos</span>
           </h1>
           <p className="text-xs text-slate-500">
-            Gestión de las 16 categorías de catálogos dinámicos y acceso al membrete institucional oficial
+            Gestión de las 17 categorías de catálogos dinámicos y acceso al membrete institucional oficial
           </p>
         </div>
 

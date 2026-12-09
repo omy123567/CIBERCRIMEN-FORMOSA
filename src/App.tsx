@@ -637,6 +637,7 @@ export default function App() {
               catalogs={filteredData.dynamicCatalogs}
               delegaciones={delegaciones}
               activeDelegacionId={activeDelegacionId}
+              institutionalConfig={institutionalConfig}
               perms={{
                 canCreate: perms.canCreate && !perms.readOnly,
                 canEdit: perms.canEdit && !perms.readOnly,

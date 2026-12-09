@@ -229,14 +229,29 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     let sumariosCount = 0;
     let expedientesJudCount = 0;
     let conPpiCount = 0;
+    const delitoMap: Record<string, { delito: string; count: number; conPpi: number }> = {};
     const juzgadoMap: Record<string, { juzgado: string; sumarios: number; expedientesJud: number; total: number }> = {};
 
     filteredDenuncias.forEach((d) => {
       const isExpteJud = d.tipoDiligencia === 'Expediente Judicial';
-      if (isExpteJud) expedientesJudCount++;
-      else sumariosCount++;
+      const isPpi = Boolean(d.hasPpi || d.denunciados?.some((x) => x.esPersonalPolicial));
+      if (isExpteJud) {
+        expedientesJudCount++;
+      } else {
+        sumariosCount++;
+        const delitosList =
+          Array.isArray(d.delitos) && d.delitos.length > 0 ? d.delitos : ['Sin delito especificado'];
+        delitosList.forEach((delName) => {
+          const clean = (delName || '').trim() || 'Sin delito especificado';
+          if (!delitoMap[clean]) {
+            delitoMap[clean] = { delito: clean, count: 0, conPpi: 0 };
+          }
+          delitoMap[clean].count++;
+          if (isPpi) delitoMap[clean].conPpi++;
+        });
+      }
 
-      if (d.hasPpi || d.denunciados?.some((x) => x.esPersonalPolicial)) {
+      if (isPpi) {
         conPpiCount++;
       }
 
@@ -249,12 +264,14 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       juzgadoMap[jName].total++;
     });
 
+    const byDelito = Object.values(delitoMap).sort((a, b) => b.count - a.count);
     const byJuzgado = Object.values(juzgadoMap).sort((a, b) => b.total - a.total);
     return {
       total: filteredDenuncias.length,
       sumariosCount,
       expedientesJudCount,
       conPpiCount,
+      byDelito,
       byJuzgado
     };
   }, [filteredDenuncias]);
@@ -590,6 +607,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         sumarios: denunciasStats.sumariosCount,
         expedientesJud: denunciasStats.expedientesJudCount,
         conPpi: denunciasStats.conPpiCount,
+        byDelito: denunciasStats.byDelito,
         byJuzgado: denunciasStats.byJuzgado
       }
     );
@@ -1571,52 +1589,230 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             </div>
           </div>
 
+          {/* Gráficos de Denuncias: Donut Tipo de Diligencia + Sumarios por Delito */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
+            <div className="flex items-center gap-4 bg-slate-50 dark:bg-slate-800/40 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+              <div className="relative w-24 h-24 shrink-0 flex items-center justify-center">
+                <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
+                  <circle cx="50" cy="50" r="40" stroke="#E2E8F0" strokeWidth="16" className="fill-none dark:stroke-slate-700" />
+                  {(() => {
+                    const total = denunciasStats.total || 1;
+                    const c = 2 * Math.PI * 40;
+                    const pSum = (denunciasStats.sumariosCount / total) * c;
+                    const pExp = (denunciasStats.expedientesJudCount / total) * c;
+                    return (
+                      <>
+                        {denunciasStats.sumariosCount > 0 && (
+                          <circle
+                            cx="50"
+                            cy="50"
+                            r="40"
+                            stroke="#2563EB"
+                            strokeWidth="16"
+                            strokeDasharray={`${pSum} ${c - pSum}`}
+                            strokeDashoffset="0"
+                            className="fill-none"
+                          />
+                        )}
+                        {denunciasStats.expedientesJudCount > 0 && (
+                          <circle
+                            cx="50"
+                            cy="50"
+                            r="40"
+                            stroke="#4F46E5"
+                            strokeWidth="16"
+                            strokeDasharray={`${pExp} ${c - pExp}`}
+                            strokeDashoffset={`-${pSum}`}
+                            className="fill-none"
+                          />
+                        )}
+                      </>
+                    );
+                  })()}
+                </svg>
+                <div className="absolute inset-0 flex items-center justify-center font-mono tabular-nums font-black text-lg text-slate-800 dark:text-white">
+                  {denunciasStats.total}
+                </div>
+              </div>
+
+              <div className="space-y-1.5 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="w-3 h-3 rounded-xs bg-blue-600 shrink-0" />
+                  <span className="font-bold text-blue-700 dark:text-blue-400">
+                    SUMARIOS: {denunciasStats.sumariosCount} ({denunciasStats.total > 0 ? Math.round((denunciasStats.sumariosCount / denunciasStats.total) * 100) : 0}%)
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-3 h-3 rounded-xs bg-indigo-600 shrink-0" />
+                  <span className="font-bold text-indigo-700 dark:text-indigo-400">
+                    EXPTES. JUD.: {denunciasStats.expedientesJudCount} ({denunciasStats.total > 0 ? Math.round((denunciasStats.expedientesJudCount / denunciasStats.total) * 100) : 0}%)
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="md:col-span-2 bg-slate-50 dark:bg-slate-800/40 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h5 className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                  GRÁFICO: SUMARIOS DE PREVENCIÓN DISCRIMINADOS POR DELITO
+                </h5>
+                <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                  {denunciasStats.sumariosCount} sumarios
+                </span>
+              </div>
+              {denunciasStats.byDelito.length === 0 ? (
+                <p className="text-xs text-slate-500 italic">Sin sumarios registrados en el período.</p>
+              ) : (
+                <div className="space-y-2">
+                  {denunciasStats.byDelito.slice(0, 6).map((item, idx) => {
+                    const maxVal = denunciasStats.byDelito[0]?.count || 1;
+                    const colors = ['bg-blue-600', 'bg-teal-600', 'bg-indigo-600', 'bg-amber-600', 'bg-sky-600', 'bg-slate-600'];
+                    return (
+                      <div key={item.delito} className="flex items-center gap-3">
+                        <span className="text-xs font-medium text-slate-700 dark:text-slate-300 w-40 truncate">
+                          {item.delito}
+                        </span>
+                        <div className="flex-1 h-4 bg-slate-200/70 dark:bg-slate-800 rounded-md overflow-hidden">
+                          <div
+                            className={`h-full rounded-md flex items-center px-2 text-[10px] font-bold text-white ${colors[idx % colors.length]}`}
+                            style={{ width: `${Math.max(10, (item.count / maxVal) * 100)}%` }}
+                          >
+                            {item.count}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {denunciasStats.byDelito.length > 0 && (
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-blue-100/60 dark:bg-blue-950/40 text-[10px] font-bold text-blue-900 dark:text-blue-300 uppercase border-b border-blue-200 dark:border-blue-900">
+                    <th className="p-2.5">Delito Imputado (Sumarios de Prevención)</th>
+                    <th className="p-2.5 text-center">Sumarios</th>
+                    <th className="p-2.5 text-center">Participación (%)</th>
+                    <th className="p-2.5 text-right">Con PPI</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {(() => {
+                    const totalDel = denunciasStats.byDelito.reduce((acc, d) => acc + d.count, 0) || 1;
+                    return denunciasStats.byDelito.map((row) => (
+                      <tr key={row.delito} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="p-2.5 font-medium text-slate-800 dark:text-slate-200">{row.delito}</td>
+                        <td className="p-2.5 text-center font-mono tabular-nums font-bold text-blue-600 dark:text-blue-400">
+                          {row.count}
+                        </td>
+                        <td className="p-2.5 text-center font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                          {Math.round((row.count / totalDel) * 100)}%
+                        </td>
+                        <td className="p-2.5 text-right font-mono tabular-nums font-bold text-amber-600 dark:text-amber-400">
+                          {row.conPpi}
+                        </td>
+                      </tr>
+                    ));
+                  })()}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           {denunciasStats.byJuzgado.length === 0 ? (
             <p className="text-xs text-slate-500 italic pl-1">
               No se registran Denuncias ni Expedientes Judiciales en el período seleccionado.
             </p>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="bg-blue-100/60 dark:bg-blue-950/40 text-[10px] font-bold text-blue-900 dark:text-blue-300 uppercase border-b border-blue-200 dark:border-blue-900">
-                    <th className="p-2.5">Juzgado Interviniente</th>
-                    <th className="p-2.5 text-center">Sumarios de Prevención</th>
-                    <th className="p-2.5 text-center">Expedientes Judiciales</th>
-                    <th className="p-2.5 text-right font-black">TOTAL</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {denunciasStats.byJuzgado.map((row) => (
-                    <tr key={row.juzgado} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="p-2.5 font-medium text-slate-800 dark:text-slate-200">{row.juzgado}</td>
-                      <td className="p-2.5 text-center font-mono tabular-nums font-bold text-blue-600 dark:text-blue-400">
-                        {row.sumarios}
+            <div className="space-y-4">
+              <div>
+                <h5 className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase mb-2">
+                  GRÁFICO: DENUNCIAS Y EXPEDIENTES POR JUZGADO INTERVINIENTE
+                </h5>
+                <div className="space-y-2">
+                  {denunciasStats.byJuzgado.slice(0, 6).map((j) => {
+                    const maxJ = denunciasStats.byJuzgado[0]?.total || 1;
+                    const sumPct = (j.sumarios / maxJ) * 100;
+                    const expPct = (j.expedientesJud / maxJ) * 100;
+                    return (
+                      <div key={j.juzgado} className="flex items-center gap-3">
+                        <span className="text-xs font-medium text-slate-700 dark:text-slate-300 w-44 truncate">
+                          {j.juzgado}
+                        </span>
+                        <div className="flex-1 h-5 bg-slate-100 dark:bg-slate-800 rounded-md overflow-hidden flex">
+                          {j.sumarios > 0 && (
+                            <div
+                              className="h-full bg-blue-600 flex items-center justify-center text-[10px] font-bold text-white px-1.5"
+                              style={{ width: `${Math.max(8, sumPct)}%` }}
+                              title={`Sumarios: ${j.sumarios}`}
+                            >
+                              {j.sumarios}
+                            </div>
+                          )}
+                          {j.expedientesJud > 0 && (
+                            <div
+                              className="h-full bg-indigo-600 flex items-center justify-center text-[10px] font-bold text-white px-1.5"
+                              style={{ width: `${Math.max(8, expPct)}%` }}
+                              title={`Expedientes Judiciales: ${j.expedientesJud}`}
+                            >
+                              {j.expedientesJud}
+                            </div>
+                          )}
+                        </div>
+                        <span className="text-xs font-mono tabular-nums font-bold text-slate-700 dark:text-slate-200 w-10 text-right">
+                          {j.total}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-blue-100/60 dark:bg-blue-950/40 text-[10px] font-bold text-blue-900 dark:text-blue-300 uppercase border-b border-blue-200 dark:border-blue-900">
+                      <th className="p-2.5">Juzgado Interviniente</th>
+                      <th className="p-2.5 text-center">Sumarios de Prevención</th>
+                      <th className="p-2.5 text-center">Expedientes Judiciales</th>
+                      <th className="p-2.5 text-right font-black">TOTAL</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {denunciasStats.byJuzgado.map((row) => (
+                      <tr key={row.juzgado} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="p-2.5 font-medium text-slate-800 dark:text-slate-200">{row.juzgado}</td>
+                        <td className="p-2.5 text-center font-mono tabular-nums font-bold text-blue-600 dark:text-blue-400">
+                          {row.sumarios}
+                        </td>
+                        <td className="p-2.5 text-center font-mono tabular-nums font-bold text-indigo-600 dark:text-indigo-400">
+                          {row.expedientesJud}
+                        </td>
+                        <td className="p-2.5 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                          {row.total}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-100/80 dark:bg-slate-800/80 font-bold text-xs border-t-2 border-slate-300 dark:border-slate-700">
+                      <td className="p-2.5 uppercase text-slate-900 dark:text-white">TOTAL ACUMULADO</td>
+                      <td className="p-2.5 text-center font-mono tabular-nums text-blue-600 dark:text-blue-400">
+                        {denunciasStats.sumariosCount}
                       </td>
-                      <td className="p-2.5 text-center font-mono tabular-nums font-bold text-indigo-600 dark:text-indigo-400">
-                        {row.expedientesJud}
+                      <td className="p-2.5 text-center font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
+                        {denunciasStats.expedientesJudCount}
                       </td>
-                      <td className="p-2.5 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white">
-                        {row.total}
+                      <td className="p-2.5 text-right font-mono tabular-nums font-black text-slate-900 dark:text-white">
+                        {denunciasStats.total}
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="bg-slate-100/80 dark:bg-slate-800/80 font-bold text-xs border-t-2 border-slate-300 dark:border-slate-700">
-                    <td className="p-2.5 uppercase text-slate-900 dark:text-white">TOTAL ACUMULADO</td>
-                    <td className="p-2.5 text-center font-mono tabular-nums text-blue-600 dark:text-blue-400">
-                      {denunciasStats.sumariosCount}
-                    </td>
-                    <td className="p-2.5 text-center font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
-                      {denunciasStats.expedientesJudCount}
-                    </td>
-                    <td className="p-2.5 text-right font-mono tabular-nums font-black text-slate-900 dark:text-white">
-                      {denunciasStats.total}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
+                  </tfoot>
+                </table>
+              </div>
             </div>
           )}
         </div>

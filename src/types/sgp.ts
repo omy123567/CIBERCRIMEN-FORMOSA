@@ -119,6 +119,15 @@ export interface DenunciaDenunciado {
   prestacionServicio?: string;
 }
 
+export interface DenunciaReglamentacionRef {
+  id: string;
+  tipo: 'archivo' | 'url' | 'texto';
+  titulo: string;
+  url?: string;
+  contenido?: string;
+  mimeType?: string;
+}
+
 export interface DenunciaRegistro {
   id?: number;
   fecha: string; // DD/MM/AAAA
@@ -126,11 +135,15 @@ export interface DenunciaRegistro {
   nroActuacion: string;
   anio: string;
   letras: string;
+  delitos?: string[]; // Selección múltiple para Sumario de Prevención (ej. Estafa, Defraudación)
   caratula: string; // Sólo aplica cuando tipoDiligencia === 'Sumario de Prevención'
   juzgado: string;
   denunciante: DenunciaDenunciante;
   denunciados: DenunciaDenunciado[];
   resumen: string;
+  contenidoDenuncia?: string;
+  reglamentaciones?: DenunciaReglamentacionRef[];
+  aiEncuadreLegal?: string;
   hasPpi?: boolean;
   delegacionId: number;
   createdAt?: string;
@@ -294,6 +307,7 @@ export interface DynamicCatalog {
   id?: number;
   category:
     | 'Juzgado'
+    | 'Delitos'
     | 'Dependencias'
     | 'Requerimiento'
     | 'Oficio'

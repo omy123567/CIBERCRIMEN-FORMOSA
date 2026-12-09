@@ -308,10 +308,13 @@ class SgpManager {
         await this.seedDefaultDelegaciones();
       }
 
-      // Ensure default users exist
+      // Ensure default users exist (Superadmin only)
       const userCount = await db.users.count();
       if (userCount === 0) {
         await this.seedDefaultUsers();
+      } else if (typeof window !== 'undefined' && !localStorage.getItem('sispol_cleanup_only_superadmin_v1')) {
+        await db.users.where('username').anyOf(['admin.lb', 'operador.lb', 'admin.clorinda', 'admin']).delete();
+        localStorage.setItem('sispol_cleanup_only_superadmin_v1', '1');
       }
 
       // Ensure default numerario series exist
@@ -616,6 +619,9 @@ class SgpManager {
     db.dynamicCatalogs.hook('creating', (primKey, obj) => {
       sendMutation('/api/dynamic-catalogs', 'POST', { ...obj, id: primKey || obj.id });
     });
+    db.dynamicCatalogs.hook('updating', (modifications, primKey, obj) => {
+      sendMutation('/api/dynamic-catalogs', 'POST', { ...obj, ...modifications, id: primKey });
+    });
     db.dynamicCatalogs.hook('deleting', (primKey) => {
       sendMutation(`/api/dynamic-catalogs/${primKey}`, 'DELETE');
     });
@@ -721,57 +727,6 @@ class SgpManager {
         canResetCounters: true,
         allowedModules: allModules,
         allowedDelegacionIds: [1, 2, 3, 4, 5],
-        canAdminModules: true
-      },
-      {
-        id: 2,
-        nombreApellido: 'Crio. Insp. Lic. Gómez, Roberto M.',
-        email: 'pol.delgcrimlagunablanca@formosa.gov.ar',
-        username: 'admin.lb',
-        rol: 'Administrador',
-        delegacionId: 1,
-        canCreate: true,
-        canEdit: true,
-        canDelete: true,
-        readOnly: false,
-        canExport: true,
-        canResetCounters: true,
-        allowedModules: allModules.filter(m => m !== 'modulos' && m !== 'auditoria'),
-        allowedDelegacionIds: [1],
-        canAdminModules: true
-      },
-      {
-        id: 3,
-        nombreApellido: 'Cabo 1° Sosa, Andrea Beatríz',
-        email: 'andrea.sosa@formosa.gov.ar',
-        username: 'operador.lb',
-        rol: 'Operador',
-        delegacionId: 1,
-        canCreate: true,
-        canEdit: true,
-        canDelete: false,
-        readOnly: false,
-        canExport: true,
-        canResetCounters: false,
-        allowedModules: ['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas'],
-        allowedDelegacionIds: [1],
-        canAdminModules: false
-      },
-      {
-        id: 4,
-        nombreApellido: 'Comisario Villamayor, Carlos',
-        email: 'pol.delgcrimclorinda@formosa.gov.ar',
-        username: 'admin.clorinda',
-        rol: 'Administrador',
-        delegacionId: 2,
-        canCreate: true,
-        canEdit: true,
-        canDelete: true,
-        readOnly: false,
-        canExport: true,
-        canResetCounters: true,
-        allowedModules: allModules.filter(m => m !== 'modulos' && m !== 'auditoria'),
-        allowedDelegacionIds: [2],
         canAdminModules: true
       }
     ];

@@ -12,6 +12,10 @@ export const initialCatalogsList: DynamicCatalog[] = [
   { category: 'Juzgado', value: 'Juzgado Federal N° 2 de Formosa' },
   { category: 'Juzgado', value: 'Fiscalía de Primera Instancia - Laguna Blanca / Clorinda' },
 
+  // Delitos (Sumarios de Prevención)
+  { category: 'Delitos', value: 'Estafa' },
+  { category: 'Delitos', value: 'Defraudación' },
+
   // Dependencias
   { category: 'Dependencias', value: 'D.D.P.C.L.B. (Delegación Laguna Blanca)' },
   { category: 'Dependencias', value: 'D.D.G.P.C. (Dirección General de Policía Científica)' },
