@@ -823,6 +823,7 @@ export default function App() {
           catalogs={filteredData.dynamicCatalogs}
           personalList={filteredData.personal}
           delegacionId={activeDelegacionId}
+          existingExpedientes={filteredData.expedientes}
         />
       )}
 

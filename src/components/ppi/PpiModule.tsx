@@ -284,7 +284,7 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
       nroExpediente: '',
       anio: new Date().getFullYear().toString(),
       tipoOficio: 'Oficio Judicial',
-      tipoRequerimiento: 'Resguardo de Evidencia Digital',
+      tipoRequerimiento: 'Resguardo de Evidencia',
       delegacionId: delegacionId || 1,
       customFieldsJson: JSON.stringify({
         isPPI: true,
@@ -1328,6 +1328,7 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
         catalogs={catalogs}
         personalList={personalList}
         delegacionId={delegacionId}
+        existingExpedientes={expedientes}
       />
 
       {/* Attachment Zoom Modal */}

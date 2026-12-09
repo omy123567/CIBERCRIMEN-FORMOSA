@@ -22,7 +22,7 @@ import {
   Copy,
   X
 } from 'lucide-react';
-import { Expediente, DynamicCatalog, Personal, InstitutionalConfig, PersonaInvestigada } from '../../types/sgp';
+import { Expediente, DynamicCatalog, Personal, InstitutionalConfig, PersonaInvestigada, InformeTecnicoSerie } from '../../types/sgp';
 import { ExpedienteFormModal } from './ExpedienteFormModal';
 import { RecepcionarOficioModal } from './RecepcionarOficioModal';
 import { CombinarExpedientesModal } from './CombinarExpedientesModal';
@@ -33,6 +33,7 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { exportIndividualJson } from '../../utils/sgpBackupZip';
 import { sgpManager } from '../../db/dexieDb';
 import { usePermissions } from '../../context/PermissionsContext';
+import { INFORME_TECNICO_SERIES, getInformeTecnicoSerie } from '../../utils/informeTecnicoHelper';
 
 interface ExpedientesModuleProps {
   expedientes: Expediente[];
@@ -262,6 +263,7 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
         const caratulaMatch = (e.caratula || '').toLowerCase().includes(query);
         const oficioMatch = (custom.oficioOrigen || e.tipoOficio || '').toLowerCase().includes(query);
         const obsMatch = (e.observaciones || '').toLowerCase().includes(query);
+        const informeMatch = (custom.informeTecnicoNro || '').toLowerCase().includes(query);
         const personMatch = custom.evidencePersons?.some(
           (p: any) => p.fullName?.toLowerCase().includes(query) || p.dni?.includes(query)
         );
@@ -272,7 +274,7 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
            custom.ppiJerarquia?.toLowerCase().includes(query) ||
            custom.ppiDni?.includes(query));
 
-        return nroMatch || caratulaMatch || oficioMatch || obsMatch || personMatch || ppiMatch;
+        return nroMatch || caratulaMatch || oficioMatch || obsMatch || informeMatch || personMatch || ppiMatch;
       }
 
       return true;
@@ -975,6 +977,25 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
                           <span className="font-semibold text-blue-700 dark:text-blue-400">
                             {exp.tipoRequerimiento}
                           </span>
+                          {custom.informeTecnicoNro && (() => {
+                            const sKey: InformeTecnicoSerie | null =
+                              (custom.informeTecnicoSerie as InformeTecnicoSerie | undefined) ||
+                              getInformeTecnicoSerie(exp.tipoRequerimiento);
+                            const sMeta = sKey ? INFORME_TECNICO_SERIES[sKey] : null;
+                            return (
+                              <span
+                                className={`inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded-md border font-mono text-[10px] font-bold ${
+                                  sMeta
+                                    ? sMeta.badgeClass
+                                    : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                                }`}
+                                title={sMeta ? `Serie: ${sMeta.label}` : 'Informe Técnico'}
+                              >
+                                Inf. Téc. N° {custom.informeTecnicoNro}/{exp.anio}
+                                {sMeta ? ` (${sMeta.shortLabel})` : ''}
+                              </span>
+                            );
+                          })()}
                           {persons.length > 0 ? (
                             <div className="space-y-0.5">
                               <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md inline-block">
@@ -1145,6 +1166,7 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
         catalogs={catalogs}
         personalList={personalList}
         delegacionId={delegacionId}
+        existingExpedientes={expedientes}
       />
 
       {/* Attachment Zoom Modal */}

@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { X, Layers, Save, Plus, Trash2, Search, RefreshCw, AlertTriangle, ShieldCheck } from 'lucide-react';
 import { Expediente, DynamicCatalog, EvidencePerson, Personal, PersonaInvestigada, ExpedienteCustomFields } from '../../types/sgp';
-import { sgpManager } from '../../db/dexieDb';
+import { db, sgpManager } from '../../db/dexieDb';
 
 interface CombinarExpedientesModalProps {
   isOpen: boolean;
@@ -26,7 +26,6 @@ export const CombinarExpedientesModal: React.FC<CombinarExpedientesModalProps> =
 }) => {
   const juzgados = catalogs.filter((c) => c.category === 'Juzgado').map((c) => c.value);
   const dependencias = catalogs.filter((c) => c.category === 'Dependencias').map((c) => c.value);
-  const requerimientos = catalogs.filter((c) => c.category === 'Requerimiento').map((c) => c.value);
   const oficios = catalogs.filter((c) => c.category === 'Oficio').map((c) => c.value);
   const jerarquias = catalogs.filter((c) => c.category === 'Jerarquias').map((c) => c.value);
 
@@ -42,7 +41,43 @@ export const CombinarExpedientesModal: React.FC<CombinarExpedientesModalProps> =
   const [letrasOficio, setLetrasOficio] = useState('');
   const [dependencia, setDependencia] = useState(dependencias[0] || 'D.D.P.C.L.B. (Delegación Laguna Blanca)');
   const [juzgado, setJuzgado] = useState(juzgados[0] || 'Juzgado de Instrucción y Correccional N° 1 - Clorinda');
-  const [tipoRequerimiento, setTipoRequerimiento] = useState(requerimientos[0] || 'Resguardo de Evidencia Digital');
+  const [tipoRequerimiento, setTipoRequerimiento] = useState('Escalamiento de Datos');
+  const [showAddReq, setShowAddReq] = useState(false);
+  const [newReqInput, setNewReqInput] = useState('');
+  const [localAddedReqs, setLocalAddedReqs] = useState<string[]>([]);
+
+  const requerimientos = useMemo(() => {
+    const canonical = [
+      'Escalamiento de Datos',
+      'Descarga de Filmaciones',
+      'Resguardo de Evidencia',
+      'Resguardo de Evidencia C/ Escalamiento'
+    ];
+    const fromCatalog = catalogs
+      .filter((c) => c.category === 'Requerimiento')
+      .map((c) => c.value?.trim())
+      .filter(Boolean) as string[];
+    const combined = [...(fromCatalog.length > 0 ? fromCatalog : canonical), ...localAddedReqs];
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    for (const c of canonical) {
+      const match = combined.find((x) => x.toLowerCase() === c.toLowerCase());
+      if (match && !seen.has(match.toLowerCase())) {
+        seen.add(match.toLowerCase());
+        ordered.push(match);
+      }
+    }
+    for (const item of combined) {
+      if (!seen.has(item.toLowerCase())) {
+        seen.add(item.toLowerCase());
+        ordered.push(item);
+      }
+    }
+    if (tipoRequerimiento && tipoRequerimiento !== '__ADD_NEW__' && !seen.has(tipoRequerimiento.toLowerCase())) {
+      ordered.push(tipoRequerimiento);
+    }
+    return ordered;
+  }, [catalogs, localAddedReqs, tipoRequerimiento]);
   const [resumen, setResumen] = useState('');
   const [isPPI, setIsPPI] = useState(false);
   const [ppiJerarquia, setPpiJerarquia] = useState('');
@@ -140,7 +175,7 @@ export const CombinarExpedientesModal: React.FC<CombinarExpedientesModalProps> =
       setJuzgado(first.juzgado || juzgados[0]);
       setDependencia(first.dependencia || dependencias[0]);
       setTipoOficio(first.tipoOficio || oficios[0]);
-      setTipoRequerimiento(first.tipoRequerimiento || 'Resguardo de Evidencia Digital');
+      setTipoRequerimiento(first.tipoRequerimiento || 'Resguardo de Evidencia');
       setOficioOrigen(firstCustom.oficioOrigen || '');
       setLetrasOficio(firstCustom.letrasOficio || '');
       setIsPPI(foundPPI);
@@ -445,18 +480,67 @@ export const CombinarExpedientesModal: React.FC<CombinarExpedientesModalProps> =
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Tipo de Requerimiento
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Tipo de Requerimiento
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddReq((v) => !v);
+                    setNewReqInput('');
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>{showAddReq ? 'Cerrar' : 'Agregar otro'}</span>
+                </button>
+              </div>
               <select
                 value={tipoRequerimiento}
-                onChange={(e) => setTipoRequerimiento(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value === '__ADD_NEW__') {
+                    setShowAddReq(true);
+                    setNewReqInput('');
+                  } else {
+                    setShowAddReq(false);
+                    setTipoRequerimiento(e.target.value);
+                  }
+                }}
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
               >
                 {requerimientos.map((r, i) => (
                   <option key={i} value={r}>{r}</option>
                 ))}
+                <option value="__ADD_NEW__">+ Agregar otro...</option>
               </select>
+              {showAddReq && (
+                <div className="mt-2 flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={newReqInput}
+                    onChange={(e) => setNewReqInput(e.target.value)}
+                    placeholder="Nuevo tipo de requerimiento..."
+                    className="flex-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const clean = newReqInput.trim();
+                      if (!clean) return;
+                      await db.dynamicCatalogs.add({ category: 'Requerimiento', value: clean });
+                      sgpManager.notify();
+                      setLocalAddedReqs((prev) => [...prev, clean]);
+                      setTipoRequerimiento(clean);
+                      setShowAddReq(false);
+                      setNewReqInput('');
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-bold bg-blue-600 text-white rounded-lg"
+                  >
+                    Agregar
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

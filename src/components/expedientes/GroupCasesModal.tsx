@@ -98,7 +98,7 @@ export const GroupCasesModal: React.FC<GroupCasesModalProps> = ({
       juzgado,
       dependencia,
       tipoOficio,
-      tipoRequerimiento: 'Resguardo de Evidencia Digital',
+      tipoRequerimiento: 'Resguardo de Evidencia',
       fechaIngreso: today,
       fechaVencimiento: '',
       plazoDias: 10,

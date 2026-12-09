@@ -672,7 +672,9 @@ export function generateExpedientesLogbookDoc(
 
     const juzgado = e.juzgado || '-';
     const dependencia = e.dependenciaSolicitante || custom.dependenciaSolicitante || (e as any).dependenciaOrigen || e.dependencia || '-';
-    const tipoReq = e.tipoRequerimiento || '-';
+    const tipoReq = custom.informeTecnicoNro
+      ? `${e.tipoRequerimiento || '-'}\nInf. Téc. N° ${custom.informeTecnicoNro}/${e.anio || ''}`
+      : (e.tipoRequerimiento || '-');
 
     let resumen = custom.resumen || e.caratula || '-';
     if (custom.evidencePersons && custom.evidencePersons.length > 0 && !resumen.includes('Resguardo')) {

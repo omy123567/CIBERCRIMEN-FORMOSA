@@ -721,6 +721,51 @@ function initializeSchema() {
     console.warn('[Delitos Catalog Seed Warning]:', err);
   }
 
+  // One-time idempotent migration for 'Requerimiento' catalog to the 4 canonical options
+  try {
+    const reqMigrated = db.prepare("SELECT valueJson FROM app_settings WHERE key = 'migrated_requerimientos_catalog_v1'").get();
+    if (!reqMigrated) {
+      const legacyDefaultReqs = [
+        'Descarga Fílmica / Registro Fílmico',
+        'Resguardo de Evidencia Digital',
+        'Resguardo c/ Escalamiento',
+        'Escalamiento / Peritaje',
+        'Extracción Forense de Dispositivos',
+        'Peritaje Balístico / Armas',
+        'Inspección Ocular y Croquis',
+        'Cuestiones de Familia / Exclusión de Hogar',
+        'Captura y Detención',
+        'Embargo Operativo',
+        'Notificación de Cargo',
+        'Averiguación de Paradero',
+        'Citación / Testimonial',
+        'Allanamiento y Secuestro'
+      ];
+      const delLegacy = db.prepare("DELETE FROM dynamic_catalogs WHERE category = 'Requerimiento' AND value = ?");
+      for (const oldVal of legacyDefaultReqs) {
+        delLegacy.run(oldVal);
+      }
+      const canonicalReqs = [
+        'Escalamiento de Datos',
+        'Descarga de Filmaciones',
+        'Resguardo de Evidencia',
+        'Resguardo de Evidencia C/ Escalamiento'
+      ];
+      const checkReq = db.prepare("SELECT id FROM dynamic_catalogs WHERE category = 'Requerimiento' AND LOWER(TRIM(value)) = LOWER(?)");
+      const insReq = db.prepare("INSERT INTO dynamic_catalogs (category, value, delegacionId) VALUES ('Requerimiento', ?, NULL)");
+      for (const reqVal of canonicalReqs) {
+        if (!checkReq.get(reqVal)) {
+          insReq.run(reqVal);
+        }
+      }
+      db.prepare("INSERT INTO app_settings (key, valueJson) VALUES ('migrated_requerimientos_catalog_v1', ?)").run(
+        JSON.stringify({ at: new Date().toISOString() })
+      );
+    }
+  } catch (err) {
+    console.warn('[Requerimientos Catalog Migration Warning]:', err);
+  }
+
   // Seed default series numerario if empty
   const countSeries = db.prepare('SELECT count(*) as count FROM series_numerario').get() as { count: number };
   if (countSeries.count === 0) {

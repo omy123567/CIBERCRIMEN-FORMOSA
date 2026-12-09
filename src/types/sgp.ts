@@ -18,6 +18,8 @@ export interface PersonalPolicialInvolucrado {
   observaciones?: string;
 }
 
+export type InformeTecnicoSerie = 'ESCALAMIENTO' | 'DESCARGA_FILMICA' | 'RESGUARDO_EVIDENCIA';
+
 export interface ExpedienteCustomFields {
   imagenOficioUri?: string;
   imagenReciboUri?: string;
@@ -44,6 +46,8 @@ export interface ExpedienteCustomFields {
   groupedCaseIds?: number[];
   cadenaCustodiaHash?: string;
   resguardoFilmico?: boolean;
+  informeTecnicoNro?: string;
+  informeTecnicoSerie?: InformeTecnicoSerie;
 }
 
 export interface Expediente {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   X,
   Save,
@@ -13,11 +13,18 @@ import {
   Eye,
   Search,
   RefreshCw,
-  AlertTriangle
+  AlertTriangle,
+  Hash
 } from 'lucide-react';
-import { Expediente, ExpedienteCustomFields, EvidencePerson, DynamicCatalog, Personal } from '../../types/sgp';
-import { sgpManager } from '../../db/dexieDb';
+import { Expediente, ExpedienteCustomFields, EvidencePerson, DynamicCatalog, Personal, InformeTecnicoSerie } from '../../types/sgp';
+import { db, sgpManager } from '../../db/dexieDb';
 import { AttachmentZoomModal } from '../common/AttachmentZoomModal';
+import {
+  INFORME_TECNICO_SERIES,
+  getInformeTecnicoSerie,
+  computeNextInformeTecnicoNro,
+  findDuplicateInformeTecnico
+} from '../../utils/informeTecnicoHelper';
 
 interface ExpedienteFormModalProps {
   isOpen: boolean;
@@ -27,6 +34,7 @@ interface ExpedienteFormModalProps {
   catalogs: DynamicCatalog[];
   personalList: Personal[];
   delegacionId?: number;
+  existingExpedientes?: Expediente[];
 }
 
 export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
@@ -36,12 +44,12 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
   initialData,
   catalogs,
   personalList,
-  delegacionId
+  delegacionId,
+  existingExpedientes
 }) => {
   // Catalogs helpers
   const juzgados = catalogs.filter((c) => c.category === 'Juzgado').map((c) => c.value);
   const dependencias = catalogs.filter((c) => c.category === 'Dependencias').map((c) => c.value);
-  const requerimientos = catalogs.filter((c) => c.category === 'Requerimiento').map((c) => c.value);
   const oficios = catalogs.filter((c) => c.category === 'Oficio').map((c) => c.value);
   const tareas = catalogs.filter((c) => c.category === 'Tarea Realizada').map((c) => c.value);
   const jerarquias = catalogs.filter((c) => c.category === 'Jerarquias').map((c) => c.value);
@@ -60,9 +68,48 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
   const [dependencia, setDependencia] = useState('');
   const [juzgado, setJuzgado] = useState('');
   const [tipoRequerimiento, setTipoRequerimiento] = useState('');
+  const [showAddReq, setShowAddReq] = useState(false);
+  const [newReqInput, setNewReqInput] = useState('');
+  const [localAddedReqs, setLocalAddedReqs] = useState<string[]>([]);
+  const [informeTecnicoNro, setInformeTecnicoNro] = useState('');
   const [resumen, setResumen] = useState('');
   const [caratula, setCaratula] = useState('');
   const [observaciones, setObservaciones] = useState('');
+  const [fallbackExpedientes, setFallbackExpedientes] = useState<Expediente[]>([]);
+
+  const requerimientos = useMemo(() => {
+    const canonical = [
+      'Escalamiento de Datos',
+      'Descarga de Filmaciones',
+      'Resguardo de Evidencia',
+      'Resguardo de Evidencia C/ Escalamiento'
+    ];
+    const fromCatalog = catalogs
+      .filter((c) => c.category === 'Requerimiento')
+      .map((c) => c.value?.trim())
+      .filter(Boolean) as string[];
+    const combined = [...(fromCatalog.length > 0 ? fromCatalog : canonical), ...localAddedReqs];
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+
+    for (const c of canonical) {
+      const match = combined.find((x) => x.toLowerCase() === c.toLowerCase());
+      if (match && !seen.has(match.toLowerCase())) {
+        seen.add(match.toLowerCase());
+        ordered.push(match);
+      }
+    }
+    for (const item of combined) {
+      if (!seen.has(item.toLowerCase())) {
+        seen.add(item.toLowerCase());
+        ordered.push(item);
+      }
+    }
+    if (tipoRequerimiento && tipoRequerimiento !== '__ADD_NEW__' && !seen.has(tipoRequerimiento.toLowerCase())) {
+      ordered.push(tipoRequerimiento);
+    }
+    return ordered;
+  }, [catalogs, localAddedReqs, tipoRequerimiento]);
 
   // PPI (Personal Policial Involucrado)
   const [isPPI, setIsPPI] = useState(false);
@@ -100,22 +147,57 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
   // File Inputs
   const oficioInputRef = useRef<HTMLInputElement>(null);
   const reciboInputRef = useRef<HTMLInputElement>(null);
+  const informeManualBySerieRef = useRef<Partial<Record<InformeTecnicoSerie, string>>>({});
+
+  const sourceExpedientes = existingExpedientes ?? fallbackExpedientes;
+  const effectiveDelegacionId = initialData?.delegacionId || delegacionId || 1;
+  const activeSerie = getInformeTecnicoSerie(tipoRequerimiento);
+  const activeSerieMeta = activeSerie ? INFORME_TECNICO_SERIES[activeSerie] : null;
+  const suggestedInformeNro = activeSerie
+    ? computeNextInformeTecnicoNro(sourceExpedientes, activeSerie, anio, effectiveDelegacionId, initialData?.id)
+    : '';
+  const duplicateInformeConflict =
+    activeSerie && informeTecnicoNro.trim()
+      ? findDuplicateInformeTecnico(
+          sourceExpedientes,
+          informeTecnicoNro,
+          activeSerie,
+          anio,
+          effectiveDelegacionId,
+          initialData?.id
+        )
+      : null;
+
+  useEffect(() => {
+    if (isOpen && existingExpedientes === undefined) {
+      db.expedientes.toArray().then(setFallbackExpedientes).catch(() => {});
+    }
+  }, [isOpen, existingExpedientes]);
 
   // Populate data when opening
   useEffect(() => {
+    if (!isOpen) return;
+    informeManualBySerieRef.current = {};
+
     if (initialData) {
+      const isExistingRecord = Boolean(initialData.id);
+      const initAnio = String(initialData.anio || new Date().getFullYear());
+      const initTipoReq = initialData.tipoRequerimiento || '';
+      const initSerie = getInformeTecnicoSerie(initTipoReq);
+
       setNroExpediente(initialData.nroExpediente || '');
-      setAnio(initialData.anio || '2026');
+      setAnio(initAnio);
       setCaratula(initialData.caratula || '');
       setJuzgado(initialData.juzgado || '');
       setDependencia(initialData.dependencia || '');
       setTipoOficio(initialData.tipoOficio || '');
-      setTipoRequerimiento(initialData.tipoRequerimiento || '');
+      setTipoRequerimiento(initTipoReq);
       setObservaciones(initialData.observaciones || '');
       setPrioridad(initialData.prioridad || 'Normal');
       setPlazoDias(initialData.plazoDias || 10);
       setFechaVencimiento(initialData.fechaVencimiento || '');
 
+      let savedInformeNro = '';
       // Parse custom fields
       if (initialData.customFieldsJson) {
         try {
@@ -124,7 +206,7 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
           setDependenciaSolicitante(c.dependenciaSolicitante || '');
           setIsFaltaOficio(!!c.isFaltaOficio);
           setOficioOrigen(c.oficioOrigen || '');
-          setAnioOficio(c.anioOficio || initialData.anio || '2026');
+          setAnioOficio(c.anioOficio || initAnio);
           setLetrasOficio(c.letrasOficio || '');
           setResumen(initialData.caratula || '');
           setIsPPI(!!c.isPPI);
@@ -142,11 +224,30 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
           setFechaElevacion(initialData.fechaElevacion || '');
           setHoraElevacion(c.horaElevacion || '');
           setPersonalRecibeAjeno(c.personalRecibeAjeno || initialData.personalRecibeAjeno || '');
+          savedInformeNro = c.informeTecnicoNro || '';
         } catch {
           // ignore
         }
       }
       setFechaExpediente(initialData.fechaIngreso || '');
+
+      if (isExistingRecord) {
+        setInformeTecnicoNro(savedInformeNro);
+        if (savedInformeNro && initSerie) {
+          informeManualBySerieRef.current[initSerie] = savedInformeNro;
+        }
+      } else if (initSerie) {
+        setInformeTecnicoNro(
+          computeNextInformeTecnicoNro(
+            sourceExpedientes,
+            initSerie,
+            initAnio,
+            initialData.delegacionId || delegacionId || 1
+          )
+        );
+      } else {
+        setInformeTecnicoNro('');
+      }
     } else {
       // New record defaults
       const today = new Date();
@@ -161,6 +262,9 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       const vmm = String(target.getMonth() + 1).padStart(2, '0');
       const vyyyy = target.getFullYear().toString();
 
+      const defaultTipoReq = requerimientos[0] || 'Escalamiento de Datos';
+      const defaultSerie = getInformeTecnicoSerie(defaultTipoReq);
+
       setNroExpediente('');
       setAnio(yyyy);
       setFechaExpediente(todayFormatted);
@@ -173,7 +277,12 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       setLetrasOficio('');
       setDependencia(dependencias[0] || 'D.D.P.C.L.B. (Delegación Laguna Blanca)');
       setJuzgado(juzgados[0] || 'Juzgado de Instrucción y Correccional N° 1 - Clorinda');
-      setTipoRequerimiento(requerimientos[0] || 'Resguardo de Evidencia Digital');
+      setTipoRequerimiento(defaultTipoReq);
+      setInformeTecnicoNro(
+        defaultSerie
+          ? computeNextInformeTecnicoNro(sourceExpedientes, defaultSerie, yyyy, delegacionId || 1)
+          : ''
+      );
       setResumen('');
       setCaratula('');
       setObservaciones('');
@@ -197,6 +306,75 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       setFechaVencimiento(`${vdd}/${vmm}/${vyyyy}`);
     }
   }, [initialData, isOpen]);
+
+  const handleTipoRequerimientoChange = (nextTipo: string) => {
+    if (nextTipo === '__ADD_NEW__') {
+      setShowAddReq(true);
+      setNewReqInput('');
+      return;
+    }
+    setShowAddReq(false);
+    const prevSerie = getInformeTecnicoSerie(tipoRequerimiento);
+    const nextSerie = getInformeTecnicoSerie(nextTipo);
+    setTipoRequerimiento(nextTipo);
+
+    if (nextSerie !== prevSerie) {
+      if (!nextSerie) {
+        setInformeTecnicoNro('');
+      } else if (informeManualBySerieRef.current[nextSerie] !== undefined) {
+        setInformeTecnicoNro(informeManualBySerieRef.current[nextSerie]!);
+      } else {
+        setInformeTecnicoNro(
+          computeNextInformeTecnicoNro(sourceExpedientes, nextSerie, anio, effectiveDelegacionId, initialData?.id)
+        );
+      }
+    }
+  };
+
+  const persistCustomRequerimiento = async (rawValue: string): Promise<string> => {
+    const clean = rawValue.trim();
+    if (!clean) return '';
+    const existing = requerimientos.find((r) => r.toLowerCase() === clean.toLowerCase());
+    if (existing) return existing;
+
+    await db.dynamicCatalogs.add({
+      category: 'Requerimiento',
+      value: clean
+    });
+    sgpManager.notify();
+    setLocalAddedReqs((prev) => (prev.some((x) => x.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]));
+    return clean;
+  };
+
+  const handleConfirmNewRequerimiento = async () => {
+    const resolved = await persistCustomRequerimiento(newReqInput);
+    if (!resolved) return;
+    setShowAddReq(false);
+    setNewReqInput('');
+    handleTipoRequerimientoChange(resolved);
+  };
+
+  const handleAnioChange = (nextAnio: string) => {
+    setAnio(nextAnio);
+    if (!initialData?.id && activeSerie && informeManualBySerieRef.current[activeSerie] === undefined) {
+      setInformeTecnicoNro(
+        computeNextInformeTecnicoNro(sourceExpedientes, activeSerie, nextAnio, effectiveDelegacionId)
+      );
+    }
+  };
+
+  const handleInformeNroChange = (val: string) => {
+    setInformeTecnicoNro(val);
+    if (activeSerie) {
+      informeManualBySerieRef.current[activeSerie] = val;
+    }
+  };
+
+  const handleResetAutoInformeNro = () => {
+    if (!activeSerie) return;
+    delete informeManualBySerieRef.current[activeSerie];
+    setInformeTecnicoNro(suggestedInformeNro);
+  };
 
   // Dynamic evidence persons functions
   const handleAddEvidencePerson = () => {
@@ -324,6 +502,14 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
 
     const assignedNumber = nroExpediente.trim() || `FO-${Date.now().toString().slice(-4)}`;
 
+    let effectiveTipoReq = tipoRequerimiento;
+    if (showAddReq && newReqInput.trim()) {
+      effectiveTipoReq = await persistCustomRequerimiento(newReqInput);
+      setShowAddReq(false);
+      setNewReqInput('');
+    }
+    const effectiveSerie = getInformeTecnicoSerie(effectiveTipoReq);
+
     const customFields: ExpedienteCustomFields = {
       personalACargo,
       dependenciaSolicitante,
@@ -345,10 +531,12 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       condicionElevacion,
       horaElevacion: condicionElevacion === 'Entregado' ? horaElevacion : undefined,
       personalRecibeAjeno: condicionElevacion === 'Entregado' ? personalRecibeAjeno : undefined,
-      resguardoFilmico: tipoRequerimiento.toLowerCase().includes('film')
+      resguardoFilmico: effectiveTipoReq.toLowerCase().includes('film'),
+      informeTecnicoNro: effectiveSerie && informeTecnicoNro.trim() ? informeTecnicoNro.trim() : undefined,
+      informeTecnicoSerie: effectiveSerie && informeTecnicoNro.trim() ? effectiveSerie : undefined
     };
 
-    const finalCaratula = caratula || resumen || `Expte. N° ${assignedNumber}/${anio} - ${tipoRequerimiento}`;
+    const finalCaratula = caratula || resumen || `Expte. N° ${assignedNumber}/${anio} - ${effectiveTipoReq}`;
 
     const expedienteData: Expediente = {
       id: initialData?.id,
@@ -358,7 +546,7 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       juzgado: isFaltaOficio ? (juzgado || 'A determinar por oficio') : (juzgado || 'Juzgado de Instrucción y Correccional N° 1 - Clorinda'),
       dependencia: dependencia || dependenciaSolicitante || 'D.D.P.C.L.B. (Delegación Laguna Blanca)',
       tipoOficio: isFaltaOficio ? 'Sin Oficio / Preliminar' : (tipoOficio || 'Oficio Judicial'),
-      tipoRequerimiento: tipoRequerimiento || 'Resguardo de Evidencia Digital',
+      tipoRequerimiento: effectiveTipoReq || 'Resguardo de Evidencia',
       fechaIngreso: fechaExpediente || new Date().toLocaleDateString('es-AR'),
       fechaVencimiento: fechaVencimiento || '',
       plazoDias: Number(plazoDias) || 10,
@@ -526,7 +714,7 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
                       <input
                         type="text"
                         value={anio}
-                        onChange={(e) => setAnio(e.target.value)}
+                        onChange={(e) => handleAnioChange(e.target.value)}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
                       />
                     </div>
@@ -645,20 +833,127 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
             {/* SECCIÓN 3: Requerimiento & Resumen */}
             <div className="space-y-4 pt-2 border-t border-slate-200 dark:border-slate-800">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Tipo de Requerimiento (*)
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Tipo de Requerimiento (*)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddReq((v) => !v);
+                      setNewReqInput('');
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{showAddReq ? 'Cerrar' : 'Agregar otro'}</span>
+                  </button>
+                </div>
                 <select
                   value={tipoRequerimiento}
-                  onChange={(e) => setTipoRequerimiento(e.target.value)}
+                  onChange={(e) => handleTipoRequerimientoChange(e.target.value)}
                   required
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                 >
                   {requerimientos.map((r, i) => (
                     <option key={i} value={r}>{r}</option>
                   ))}
+                  <option value="__ADD_NEW__">+ Agregar otro tipo de requerimiento...</option>
                 </select>
+
+                {showAddReq && (
+                  <div className="mt-2 flex flex-wrap sm:flex-nowrap items-center gap-2 p-2.5 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60">
+                    <input
+                      type="text"
+                      value={newReqInput}
+                      onChange={(e) => setNewReqInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleConfirmNewRequerimiento();
+                        }
+                      }}
+                      placeholder="Escriba el nuevo tipo de requerimiento..."
+                      autoFocus
+                      className="flex-1 min-w-[180px] px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleConfirmNewRequerimiento}
+                      disabled={!newReqInput.trim()}
+                      className="px-3 py-1.5 text-xs font-bold rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white transition-colors"
+                    >
+                      Agregar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddReq(false);
+                        setNewReqInput('');
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
               </div>
+
+              {/* NUMERACIÓN AUTOMÁTICA / EDITABLE DE INFORME TÉCNICO */}
+              {activeSerieMeta && (
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/50 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                      <Hash className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>N° Informe Técnico Correspondiente</span>
+                    </label>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${activeSerieMeta.badgeClass}`}>
+                      Serie: {activeSerieMeta.label}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                    <div className="flex items-center flex-1 min-w-[200px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
+                      <span className="px-2.5 py-2 text-xs font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                        Inf. Téc. N°
+                      </span>
+                      <input
+                        type="text"
+                        value={informeTecnicoNro}
+                        onChange={(e) => handleInformeNroChange(e.target.value)}
+                        placeholder={`Ej. ${suggestedInformeNro || '1'}`}
+                        className="flex-1 px-3 py-2 text-sm font-mono font-bold bg-transparent text-slate-900 dark:text-white focus:outline-none"
+                      />
+                      <span className="px-2.5 py-2 text-xs font-mono font-semibold text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 border-l border-slate-200 dark:border-slate-700">
+                        /{anio || new Date().getFullYear()}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleResetAutoInformeNro}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors whitespace-nowrap"
+                      title={`Asignar próximo correlativo automático (${suggestedInformeNro})`}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Auto-numerar ({suggestedInformeNro})</span>
+                    </button>
+                  </div>
+
+                  {duplicateInformeConflict ? (
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Atención: El N° {informeTecnicoNro}/{anio} ya figura en el Expte. N° {duplicateInformeConflict.nroExpediente}/{duplicateInformeConflict.anio} de esta misma serie. Puede modificarlo si desea evitar duplicados.
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {activeSerieMeta.description} Puede editar el número manualmente si necesita continuar desde otro correlativo.
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* SECCIÓN DINÁMICA DE PERSONAS EN RESGUARDO DE EVIDENCIA */}
               {isResguardoSpecial && (
