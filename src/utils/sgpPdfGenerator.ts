@@ -19,6 +19,7 @@ import {
   renderGroupedBarsPng,
   PDF_CHART_PALETTE
 } from './pdfCharts';
+import { getInformeTecnicoSerie } from './informeTecnicoHelper';
 
 export type SgpPaperSize = 'a4' | 'legal' | 'letter';
 export type SgpOrientation = 'portrait' | 'landscape';
@@ -672,7 +673,7 @@ export function generateExpedientesLogbookDoc(
 
     const juzgado = e.juzgado || '-';
     const dependencia = e.dependenciaSolicitante || custom.dependenciaSolicitante || (e as any).dependenciaOrigen || e.dependencia || '-';
-    const tipoReq = custom.informeTecnicoNro
+    const tipoReq = custom.informeTecnicoNro && getInformeTecnicoSerie(e.tipoRequerimiento)
       ? `${e.tipoRequerimiento || '-'}\nInf. Téc. N° ${custom.informeTecnicoNro}/${e.anio || ''}`
       : (e.tipoRequerimiento || '-');
 

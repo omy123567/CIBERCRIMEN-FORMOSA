@@ -42,9 +42,9 @@ function normalizeText(raw?: string): string {
 
 /**
  * Determina a qué serie de Informe Técnico corresponde un Tipo de Requerimiento.
- * - Escalamiento o Resguardo c/ Escalamiento -> 'ESCALAMIENTO' (numeración compartida)
- * - Descarga Fílmica -> 'DESCARGA_FILMICA' (numeración separada)
- * - Resguardo de Evidencia (sin escalamiento) -> 'RESGUARDO_EVIDENCIA' (numeración separada)
+ * - Escalamiento de Datos o Resguardo de Evidencia C/ Escalamiento -> 'ESCALAMIENTO' (numeración compartida)
+ * - Descarga de Filmaciones -> null (no lleva Informe Técnico)
+ * - Resguardo de Evidencia (sin escalamiento) -> null (no lleva Informe Técnico)
  */
 export function getInformeTecnicoSerie(tipoRequerimiento?: string): InformeTecnicoSerie | null {
   const norm = normalizeText(tipoRequerimiento);
@@ -52,12 +52,6 @@ export function getInformeTecnicoSerie(tipoRequerimiento?: string): InformeTecni
 
   if (norm.includes('escalamiento')) {
     return 'ESCALAMIENTO';
-  }
-  if (norm.includes('descarga') || norm.includes('film')) {
-    return 'DESCARGA_FILMICA';
-  }
-  if (norm.includes('resguardo')) {
-    return 'RESGUARDO_EVIDENCIA';
   }
   return null;
 }

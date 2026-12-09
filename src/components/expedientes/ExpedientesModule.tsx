@@ -102,10 +102,38 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
   const [dupError, setDupError] = useState<string | null>(null);
   const [dupSaving, setDupSaving] = useState(false);
 
-  const oficiosCatalog = useMemo(
-    () => catalogs.filter((c) => c.category === 'Oficio').map((c) => c.value).filter(Boolean),
-    [catalogs]
-  );
+  const oficiosCatalog = useMemo(() => {
+    const canonical = [
+      'Oficio J',
+      'Oficio V',
+      'Nota',
+      'Nota V',
+      'Memorandum',
+      'Dictamen',
+      'Proveido'
+    ];
+    const fromCatalog = catalogs
+      .filter((c) => c.category === 'Oficio')
+      .map((c) => c.value?.trim())
+      .filter(Boolean) as string[];
+    const combined = fromCatalog.length > 0 ? fromCatalog : canonical;
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    for (const c of canonical) {
+      const match = combined.find((x) => x.toLowerCase() === c.toLowerCase());
+      if (match && !seen.has(match.toLowerCase())) {
+        seen.add(match.toLowerCase());
+        ordered.push(match);
+      }
+    }
+    for (const item of combined) {
+      if (!seen.has(item.toLowerCase())) {
+        seen.add(item.toLowerCase());
+        ordered.push(item);
+      }
+    }
+    return ordered;
+  }, [catalogs]);
 
   // Helper to determine if an expediente has missing/incomplete fields
   const checkIsIncomplete = (exp: Expediente): { isIncomplete: boolean; reason: string } => {
@@ -117,8 +145,11 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
     }
 
     const isResguardo =
-      exp.tipoRequerimiento?.toLowerCase().includes('resguardo') ||
-      exp.tipoRequerimiento?.toLowerCase().includes('escalamiento');
+      exp.tipoRequerimiento
+        ?.normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .includes('resguardo');
 
     // Rule 1: Resguardos must have evidence persons with both Name and DNI
     if (isResguardo) {
@@ -430,6 +461,12 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
       };
 
       const db = (await import('../../db/dexieDb')).db;
+      if (dupTipoOficio === '__CUSTOM__' && resolvedTipoOficio) {
+        const existsInCatalog = oficiosCatalog.some((o) => o.toLowerCase() === resolvedTipoOficio.toLowerCase());
+        if (!existsInCatalog) {
+          await db.dynamicCatalogs.add({ category: 'Oficio', value: resolvedTipoOficio });
+        }
+      }
       await db.expedientes.add(duplicatedPayload as Expediente);
 
       const persons = Array.isArray(clonedCustom.evidencePersons) ? clonedCustom.evidencePersons : [];
@@ -977,10 +1014,8 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
                           <span className="font-semibold text-blue-700 dark:text-blue-400">
                             {exp.tipoRequerimiento}
                           </span>
-                          {custom.informeTecnicoNro && (() => {
-                            const sKey: InformeTecnicoSerie | null =
-                              (custom.informeTecnicoSerie as InformeTecnicoSerie | undefined) ||
-                              getInformeTecnicoSerie(exp.tipoRequerimiento);
+                          {custom.informeTecnicoNro && getInformeTecnicoSerie(exp.tipoRequerimiento) && (() => {
+                            const sKey: InformeTecnicoSerie | null = getInformeTecnicoSerie(exp.tipoRequerimiento);
                             const sMeta = sKey ? INFORME_TECNICO_SERIES[sKey] : null;
                             return (
                               <span

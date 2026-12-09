@@ -766,6 +766,47 @@ function initializeSchema() {
     console.warn('[Requerimientos Catalog Migration Warning]:', err);
   }
 
+  // One-time idempotent migration for 'Oficio' catalog to the 7 canonical options
+  try {
+    const oficioMigrated = db.prepare("SELECT valueJson FROM app_settings WHERE key = 'migrated_oficios_catalog_v1'").get();
+    if (!oficioMigrated) {
+      const legacyDefaultOficios = [
+        'Oficio Judicial',
+        'Cédula de Notificación',
+        'Mandamiento de Allanamiento',
+        'Requerimiento Fiscal Urgente',
+        'Orden de Detención',
+        'Oficio Preliminar / Sin Oficio',
+        'Radiomensaje Policial'
+      ];
+      const delLegacyOficio = db.prepare("DELETE FROM dynamic_catalogs WHERE category = 'Oficio' AND value = ?");
+      for (const oldVal of legacyDefaultOficios) {
+        delLegacyOficio.run(oldVal);
+      }
+      const canonicalOficios = [
+        'Oficio J',
+        'Oficio V',
+        'Nota',
+        'Nota V',
+        'Memorandum',
+        'Dictamen',
+        'Proveido'
+      ];
+      const checkOficio = db.prepare("SELECT id FROM dynamic_catalogs WHERE category = 'Oficio' AND LOWER(TRIM(value)) = LOWER(?)");
+      const insOficio = db.prepare("INSERT INTO dynamic_catalogs (category, value, delegacionId) VALUES ('Oficio', ?, NULL)");
+      for (const oficioVal of canonicalOficios) {
+        if (!checkOficio.get(oficioVal)) {
+          insOficio.run(oficioVal);
+        }
+      }
+      db.prepare("INSERT INTO app_settings (key, valueJson) VALUES ('migrated_oficios_catalog_v1', ?)").run(
+        JSON.stringify({ at: new Date().toISOString() })
+      );
+    }
+  } catch (err) {
+    console.warn('[Oficios Catalog Migration Warning]:', err);
+  }
+
   // Seed default series numerario if empty
   const countSeries = db.prepare('SELECT count(*) as count FROM series_numerario').get() as { count: number };
   if (countSeries.count === 0) {

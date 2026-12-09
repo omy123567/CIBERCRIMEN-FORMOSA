@@ -50,7 +50,6 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
   // Catalogs helpers
   const juzgados = catalogs.filter((c) => c.category === 'Juzgado').map((c) => c.value);
   const dependencias = catalogs.filter((c) => c.category === 'Dependencias').map((c) => c.value);
-  const oficios = catalogs.filter((c) => c.category === 'Oficio').map((c) => c.value);
   const tareas = catalogs.filter((c) => c.category === 'Tarea Realizada').map((c) => c.value);
   const jerarquias = catalogs.filter((c) => c.category === 'Jerarquias').map((c) => c.value);
 
@@ -62,6 +61,9 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
   const [anio, setAnio] = useState(new Date().getFullYear().toString());
   const [fechaExpediente, setFechaExpediente] = useState('');
   const [tipoOficio, setTipoOficio] = useState('');
+  const [showAddOficio, setShowAddOficio] = useState(false);
+  const [newOficioInput, setNewOficioInput] = useState('');
+  const [localAddedOficios, setLocalAddedOficios] = useState<string[]>([]);
   const [oficioOrigen, setOficioOrigen] = useState('');
   const [anioOficio, setAnioOficio] = useState(new Date().getFullYear().toString());
   const [letrasOficio, setLetrasOficio] = useState('');
@@ -76,6 +78,45 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
   const [caratula, setCaratula] = useState('');
   const [observaciones, setObservaciones] = useState('');
   const [fallbackExpedientes, setFallbackExpedientes] = useState<Expediente[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [personaLookupNotice, setPersonaLookupNotice] = useState<string | null>(null);
+
+  const oficios = useMemo(() => {
+    const canonical = [
+      'Oficio J',
+      'Oficio V',
+      'Nota',
+      'Nota V',
+      'Memorandum',
+      'Dictamen',
+      'Proveido'
+    ];
+    const fromCatalog = catalogs
+      .filter((c) => c.category === 'Oficio')
+      .map((c) => c.value?.trim())
+      .filter(Boolean) as string[];
+    const combined = [...(fromCatalog.length > 0 ? fromCatalog : canonical), ...localAddedOficios];
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+
+    for (const c of canonical) {
+      const match = combined.find((x) => x.toLowerCase() === c.toLowerCase());
+      if (match && !seen.has(match.toLowerCase())) {
+        seen.add(match.toLowerCase());
+        ordered.push(match);
+      }
+    }
+    for (const item of combined) {
+      if (!seen.has(item.toLowerCase())) {
+        seen.add(item.toLowerCase());
+        ordered.push(item);
+      }
+    }
+    if (tipoOficio && tipoOficio !== '__ADD_NEW__' && !seen.has(tipoOficio.toLowerCase())) {
+      ordered.push(tipoOficio);
+    }
+    return ordered;
+  }, [catalogs, localAddedOficios, tipoOficio]);
 
   const requerimientos = useMemo(() => {
     const canonical = [
@@ -174,10 +215,23 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
     }
   }, [isOpen, existingExpedientes]);
 
+  const isResguardoReq = (req?: string) =>
+    String(req || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .includes('resguardo');
+
   // Populate data when opening
   useEffect(() => {
     if (!isOpen) return;
     informeManualBySerieRef.current = {};
+    setFormError(null);
+    setPersonaLookupNotice(null);
+    setShowAddOficio(false);
+    setNewOficioInput('');
+    setShowAddReq(false);
+    setNewReqInput('');
 
     if (initialData) {
       const isExistingRecord = Boolean(initialData.id);
@@ -190,7 +244,7 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       setCaratula(initialData.caratula || '');
       setJuzgado(initialData.juzgado || '');
       setDependencia(initialData.dependencia || '');
-      setTipoOficio(initialData.tipoOficio || '');
+      setTipoOficio(initialData.tipoOficio || oficios[0] || 'Oficio J');
       setTipoRequerimiento(initTipoReq);
       setObservaciones(initialData.observaciones || '');
       setPrioridad(initialData.prioridad || 'Normal');
@@ -198,6 +252,7 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       setFechaVencimiento(initialData.fechaVencimiento || '');
 
       let savedInformeNro = '';
+      let loadedPersons: EvidencePerson[] = [];
       // Parse custom fields
       if (initialData.customFieldsJson) {
         try {
@@ -217,7 +272,7 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
           setPpiDetalles(c.ppiDetalles || '');
           setSeHizoTareaRealizada(!!c.seHizoTareaRealizada);
           setResumenTareaRealizada(c.resumenTareaRealizada || '');
-          setEvidencePersons(c.evidencePersons || []);
+          loadedPersons = Array.isArray(c.evidencePersons) ? c.evidencePersons : [];
           setImagenOficioUri(c.imagenOficioUri || '');
           setImagenReciboUri(c.imagenReciboUri || '');
           setCondicionElevacion(c.condicionElevacion || (initialData.estado === 'Elevado' ? 'Entregado' : 'No entregado'));
@@ -229,10 +284,14 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
           // ignore
         }
       }
+      if (isResguardoReq(initTipoReq) && loadedPersons.length === 0) {
+        loadedPersons = [{ id: `p-${Date.now()}`, fullName: '', dni: '' }];
+      }
+      setEvidencePersons(loadedPersons);
       setFechaExpediente(initialData.fechaIngreso || '');
 
       if (isExistingRecord) {
-        setInformeTecnicoNro(savedInformeNro);
+        setInformeTecnicoNro(initSerie ? savedInformeNro : '');
         if (savedInformeNro && initSerie) {
           informeManualBySerieRef.current[initSerie] = savedInformeNro;
         }
@@ -272,7 +331,7 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       setPersonalACargo('');
       setDependenciaSolicitante(dependencias[0] || 'Comisaría Laguna Blanca');
       setIsFaltaOficio(false);
-      setTipoOficio(oficios[0] || 'Oficio Judicial');
+      setTipoOficio(oficios[0] || 'Oficio J');
       setOficioOrigen('');
       setLetrasOficio('');
       setDependencia(dependencias[0] || 'D.D.P.C.L.B. (Delegación Laguna Blanca)');
@@ -294,7 +353,9 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       setPpiDetalles('');
       setSeHizoTareaRealizada(false);
       setResumenTareaRealizada('');
-      setEvidencePersons([]);
+      setEvidencePersons(
+        isResguardoReq(defaultTipoReq) ? [{ id: `p-${Date.now()}`, fullName: '', dni: '' }] : []
+      );
       setImagenOficioUri('');
       setImagenReciboUri('');
       setCondicionElevacion('No entregado');
@@ -307,6 +368,39 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
     }
   }, [initialData, isOpen]);
 
+  const handleTipoOficioChange = (nextVal: string) => {
+    if (nextVal === '__ADD_NEW__') {
+      setShowAddOficio(true);
+      setNewOficioInput('');
+      return;
+    }
+    setShowAddOficio(false);
+    setTipoOficio(nextVal);
+  };
+
+  const persistCustomOficio = async (rawValue: string): Promise<string> => {
+    const clean = rawValue.trim();
+    if (!clean) return '';
+    const existing = oficios.find((o) => o.toLowerCase() === clean.toLowerCase());
+    if (existing) return existing;
+
+    await db.dynamicCatalogs.add({
+      category: 'Oficio',
+      value: clean
+    });
+    sgpManager.notify();
+    setLocalAddedOficios((prev) => (prev.some((x) => x.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]));
+    return clean;
+  };
+
+  const handleConfirmNewOficio = async () => {
+    const resolved = await persistCustomOficio(newOficioInput);
+    if (!resolved) return;
+    setShowAddOficio(false);
+    setNewOficioInput('');
+    setTipoOficio(resolved);
+  };
+
   const handleTipoRequerimientoChange = (nextTipo: string) => {
     if (nextTipo === '__ADD_NEW__') {
       setShowAddReq(true);
@@ -317,6 +411,15 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
     const prevSerie = getInformeTecnicoSerie(tipoRequerimiento);
     const nextSerie = getInformeTecnicoSerie(nextTipo);
     setTipoRequerimiento(nextTipo);
+    setFormError(null);
+
+    if (isResguardoReq(nextTipo)) {
+      if (evidencePersons.length === 0) {
+        setEvidencePersons([{ id: `p-${Date.now()}`, fullName: '', dni: '' }]);
+      }
+    } else if (evidencePersons.length > 0 && evidencePersons.every((p) => !p.fullName.trim() && !p.dni.trim())) {
+      setEvidencePersons([]);
+    }
 
     if (nextSerie !== prevSerie) {
       if (!nextSerie) {
@@ -380,6 +483,7 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
   const handleAddEvidencePerson = () => {
     const newPerson: EvidencePerson = { id: `p-${Date.now()}`, fullName: '', dni: '' };
     setEvidencePersons([...evidencePersons, newPerson]);
+    setFormError(null);
   };
 
   const handleUpdateEvidencePerson = (index: number, field: 'fullName' | 'dni', value: string) => {
@@ -390,19 +494,24 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       updated[index].fullName = value;
     }
     setEvidencePersons(updated);
+    setPersonaLookupNotice(null);
+    if (formError) setFormError(null);
   };
 
   const handleSearchPersonaByDni = async (index: number) => {
     const p = evidencePersons[index];
     if (!p.dni) {
-      alert('Ingrese los números del DNI a buscar.');
+      setPersonaLookupNotice('Ingrese los números del DNI a buscar.');
       return;
     }
     const found = await sgpManager.findPersonaByDni(p.dni);
     if (found) {
       handleUpdateEvidencePerson(index, 'fullName', found.apellidoNombre);
+      setPersonaLookupNotice(`Persona encontrada en módulo Personas: ${found.apellidoNombre} (DNI ${p.dni}).`);
     } else {
-      alert(`No se encontró persona con DNI ${p.dni} en el módulo Personas. Escriba el Apellido y Nombre para registrarla automáticamente.`);
+      setPersonaLookupNotice(
+        `No se encontró persona con DNI ${p.dni} en el módulo Personas. Escriba el Apellido y Nombre para registrarla automáticamente al guardar.`
+      );
     }
   };
 
@@ -439,40 +548,65 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const isResguardoSpecial =
-    tipoRequerimiento.toLowerCase().includes('resguardo') ||
-    tipoRequerimiento.toLowerCase().includes('evidencia') ||
-    tipoRequerimiento.toLowerCase().includes('film') ||
-    tipoRequerimiento.toLowerCase().includes('escalamiento');
+  const requiresEvidencePersons = isResguardoReq(tipoRequerimiento);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
 
     // Validation for "SIN OFICIO" (Falta de Oficio)
     if (isFaltaOficio) {
       if (!personalACargo.trim()) {
-        alert('Personal a cargo de la Instrucción es requerido para registrar un caso Sin Oficio.');
+        setFormError('Personal a cargo de la Instrucción es requerido para registrar un caso Sin Oficio.');
         return;
       }
       if (!dependenciaSolicitante) {
-        alert('Dependencia Solicitante es requerida para registrar un caso Sin Oficio.');
+        setFormError('Dependencia Solicitante es requerida para registrar un caso Sin Oficio.');
         return;
       }
       if (!fechaExpediente) {
-        alert('Fecha de Realización es requerida para registrar un caso Sin Oficio.');
+        setFormError('Fecha de Realización es requerida para registrar un caso Sin Oficio.');
         return;
       }
       if (!tipoRequerimiento) {
-        alert('Tipo de Requerimiento es requerido para registrar un caso Sin Oficio.');
+        setFormError('Tipo de Requerimiento es requerido para registrar un caso Sin Oficio.');
         return;
       }
       if (!resumen.trim()) {
-        alert('El campo Resumen es requerido para registrar un caso Sin Oficio.');
+        setFormError('El campo Resumen es requerido para registrar un caso Sin Oficio.');
         return;
       }
     } else {
       if (!nroExpediente.trim()) {
-        alert('El N° de Expediente es requerido.');
+        setFormError('El N° de Expediente es requerido.');
+        return;
+      }
+    }
+
+    let effectiveTipoReq = tipoRequerimiento;
+    if (showAddReq && newReqInput.trim()) {
+      effectiveTipoReq = await persistCustomRequerimiento(newReqInput);
+      setShowAddReq(false);
+      setNewReqInput('');
+    }
+
+    let effectiveTipoOficio = tipoOficio;
+    if (showAddOficio && newOficioInput.trim()) {
+      effectiveTipoOficio = await persistCustomOficio(newOficioInput);
+      setShowAddOficio(false);
+      setNewOficioInput('');
+    }
+
+    // Validation for Resguardo de Evidencia / Resguardo de Evidencia C/ Escalamiento:
+    // Requiere Apellido y Nombre y DNI (cargados en módulo Personas)
+    if (isResguardoReq(effectiveTipoReq)) {
+      if (evidencePersons.length === 0) {
+        setFormError(`Para "${effectiveTipoReq}" debe ingresar al menos una persona con Apellido y Nombre y DNI.`);
+        return;
+      }
+      const hasIncompletePerson = evidencePersons.some((p) => !p.fullName.trim() || !p.dni.trim());
+      if (hasIncompletePerson) {
+        setFormError(`Para "${effectiveTipoReq}" debe completar Apellido y Nombre y DNI en todas las personas cargadas.`);
         return;
       }
     }
@@ -480,15 +614,15 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
     // Validation for PPI: Requerir Jerarquía, Plaza, Apellido y Nombre
     if (isPPI) {
       if (!ppiJerarquia?.trim()) {
-        alert('Para causas con Personal Policial Involucrado (PPI), debe ingresar la Jerarquía del efectivo.');
+        setFormError('Para causas con Personal Policial Involucrado (PPI), debe ingresar la Jerarquía del efectivo.');
         return;
       }
       if (!ppiPlaza?.trim()) {
-        alert('Para causas con Personal Policial Involucrado (PPI), debe ingresar la Plaza policial / Legajo del efectivo.');
+        setFormError('Para causas con Personal Policial Involucrado (PPI), debe ingresar la Plaza policial / Legajo del efectivo.');
         return;
       }
       if (!ppiApellidoNombre?.trim()) {
-        alert('Para causas con Personal Policial Involucrado (PPI), debe ingresar el Apellido y Nombre del efectivo.');
+        setFormError('Para causas con Personal Policial Involucrado (PPI), debe ingresar el Apellido y Nombre del efectivo.');
         return;
       }
     }
@@ -501,14 +635,14 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
     }
 
     const assignedNumber = nroExpediente.trim() || `FO-${Date.now().toString().slice(-4)}`;
-
-    let effectiveTipoReq = tipoRequerimiento;
-    if (showAddReq && newReqInput.trim()) {
-      effectiveTipoReq = await persistCustomRequerimiento(newReqInput);
-      setShowAddReq(false);
-      setNewReqInput('');
-    }
     const effectiveSerie = getInformeTecnicoSerie(effectiveTipoReq);
+    const cleanedPersons = evidencePersons
+      .filter((p) => p.fullName.trim() || p.dni.trim())
+      .map((p) => ({
+        ...p,
+        fullName: p.fullName.trim(),
+        dni: p.dni.trim()
+      }));
 
     const customFields: ExpedienteCustomFields = {
       personalACargo,
@@ -525,7 +659,7 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       ppiDetalles: isPPI ? ppiDetalles.trim() : undefined,
       seHizoTareaRealizada,
       resumenTareaRealizada: seHizoTareaRealizada ? resumenTareaRealizada : undefined,
-      evidencePersons,
+      evidencePersons: cleanedPersons,
       imagenOficioUri,
       imagenReciboUri,
       condicionElevacion,
@@ -545,7 +679,7 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       caratula: finalCaratula,
       juzgado: isFaltaOficio ? (juzgado || 'A determinar por oficio') : (juzgado || 'Juzgado de Instrucción y Correccional N° 1 - Clorinda'),
       dependencia: dependencia || dependenciaSolicitante || 'D.D.P.C.L.B. (Delegación Laguna Blanca)',
-      tipoOficio: isFaltaOficio ? 'Sin Oficio / Preliminar' : (tipoOficio || 'Oficio Judicial'),
+      tipoOficio: isFaltaOficio ? 'Sin Oficio / Preliminar' : (effectiveTipoOficio || 'Oficio J'),
       tipoRequerimiento: effectiveTipoReq || 'Resguardo de Evidencia',
       fechaIngreso: fechaExpediente || new Date().toLocaleDateString('es-AR'),
       fechaVencimiento: fechaVencimiento || '',
@@ -562,16 +696,14 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
       delegacionId: initialData?.delegacionId || delegacionId || 1
     };
 
-    // Auto-save any newly entered persons to the Personas module
-    if (evidencePersons.length > 0) {
-      for (const p of evidencePersons) {
-        if (p.fullName || p.dni) {
-          await sgpManager.upsertPersona({
-            apellidoNombre: p.fullName,
-            dni: p.dni,
-            expedientesVinculados: [`${assignedNumber}/${anio}`]
-          });
-        }
+    // Auto-save any entered persons to the Personas module
+    if (cleanedPersons.length > 0) {
+      for (const p of cleanedPersons) {
+        await sgpManager.upsertPersona({
+          apellidoNombre: p.fullName,
+          dni: p.dni,
+          expedientesVinculados: [`${assignedNumber}/${anio}`]
+        });
       }
     }
 
@@ -735,18 +867,59 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        Tipo de Oficio
-                      </label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          Tipo de Oficio
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAddOficio((v) => !v);
+                            setNewOficioInput('');
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>{showAddOficio ? 'Cerrar' : 'Agregar otro'}</span>
+                        </button>
+                      </div>
                       <select
                         value={tipoOficio}
-                        onChange={(e) => setTipoOficio(e.target.value)}
+                        onChange={(e) => handleTipoOficioChange(e.target.value)}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                       >
                         {oficios.map((o, i) => (
                           <option key={i} value={o}>{o}</option>
                         ))}
+                        <option value="__ADD_NEW__">+ Agregar otro tipo de oficio...</option>
                       </select>
+
+                      {showAddOficio && (
+                        <div className="mt-2 flex flex-wrap sm:flex-nowrap items-center gap-2 p-2 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60">
+                          <input
+                            type="text"
+                            value={newOficioInput}
+                            onChange={(e) => setNewOficioInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleConfirmNewOficio();
+                              }
+                            }}
+                            placeholder="Nuevo tipo de oficio..."
+                            autoFocus
+                            className="flex-1 min-w-[140px] px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleConfirmNewOficio}
+                            disabled={!newOficioInput.trim()}
+                            className="px-2.5 py-1 text-xs font-bold rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white"
+                          >
+                            Agregar
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -956,15 +1129,17 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
               )}
 
               {/* SECCIÓN DINÁMICA DE PERSONAS EN RESGUARDO DE EVIDENCIA */}
-              {isResguardoSpecial && (
+              {(requiresEvidencePersons || evidencePersons.length > 0) && (
                 <div className="p-4 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-blue-200 dark:border-blue-900/50 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="text-xs font-bold text-blue-900 dark:text-blue-300 uppercase">
-                        Personas en Resguardo de Evidencia ({evidencePersons.length})
+                        Personas en Resguardo de Evidencia ({evidencePersons.length}) {requiresEvidencePersons ? '(*)' : ''}
                       </h4>
                       <p className="text-[11px] text-slate-500">
-                        Permite buscar por DNI en el módulo Personas y autocompletar el Resumen
+                        {requiresEvidencePersons
+                          ? 'Requerido: ingrese Apellido y Nombre y DNI (se cargan automáticamente en el módulo Personas).'
+                          : 'Permite buscar por DNI en el módulo Personas y autocompletar el Resumen.'}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -989,21 +1164,28 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
                     </div>
                   </div>
 
+                  {personaLookupNotice && (
+                    <div className="text-[11px] px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200">
+                      {personaLookupNotice}
+                    </div>
+                  )}
+
                   {evidencePersons.length === 0 ? (
                     <div className="text-xs text-slate-400 italic py-2 text-center">
-                      Sin personas cargadas. Haga clic en "+ Añadir Persona" para cargar imputados o investigados.
+                      Sin personas cargadas. Haga clic en "+ Añadir Persona" para cargar Apellido, Nombre y DNI.
                     </div>
                   ) : (
                     <div className="space-y-2">
                       {evidencePersons.map((p, idx) => (
-                        <div key={p.id || idx} className="flex items-center gap-2 bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-800">
+                        <div key={p.id || idx} className="flex flex-wrap sm:flex-nowrap items-center gap-2 bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-800">
                           <span className="text-xs font-mono text-slate-400 w-5 text-right">{idx + 1}.</span>
                           <input
                             type="text"
                             value={p.fullName}
                             onChange={(e) => handleUpdateEvidencePerson(idx, 'fullName', e.target.value)}
-                            placeholder="Apellido y Nombre Completo"
-                            className="flex-1 px-2.5 py-1 text-xs rounded border border-slate-300 dark:border-slate-700 bg-transparent text-slate-900 dark:text-white"
+                            placeholder={requiresEvidencePersons ? 'Apellido y Nombre (*)' : 'Apellido y Nombre Completo'}
+                            required={requiresEvidencePersons}
+                            className="flex-1 min-w-[160px] px-2.5 py-1 text-xs rounded border border-slate-300 dark:border-slate-700 bg-transparent text-slate-900 dark:text-white"
                           />
                           <div className="flex items-center gap-1">
                             <input
@@ -1011,7 +1193,8 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
                               inputMode="numeric"
                               value={p.dni}
                               onChange={(e) => handleUpdateEvidencePerson(idx, 'dni', e.target.value)}
-                              placeholder="DNI"
+                              placeholder={requiresEvidencePersons ? 'DNI (*)' : 'DNI'}
+                              required={requiresEvidencePersons}
                               className="w-28 px-2.5 py-1 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-transparent text-slate-900 dark:text-white"
                             />
                             <button
@@ -1023,14 +1206,16 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
                               <Search className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveEvidencePerson(idx)}
-                            className="p-1 text-slate-400 hover:text-rose-600 rounded"
-                            title="Quitar persona"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {(evidencePersons.length > 1 || !requiresEvidencePersons) && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveEvidencePerson(idx)}
+                              className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                              title="Quitar persona"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1043,7 +1228,7 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Resumen / Carátula Judicial {isFaltaOficio ? '(*)' : ''}
                   </label>
-                  {isResguardoSpecial && evidencePersons.length > 0 && (
+                  {(requiresEvidencePersons || evidencePersons.length > 0) && evidencePersons.length > 0 && (
                     <button
                       type="button"
                       onClick={handleAutoUpdateResumenWithPersons}
@@ -1419,6 +1604,13 @@ export const ExpedienteFormModal: React.FC<ExpedienteFormModalProps> = ({
                 </div>
               )}
             </div>
+
+            {formError && (
+              <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{formError}</span>
+              </div>
+            )}
 
             {/* Bottom Actions */}
             <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200 dark:border-slate-800">

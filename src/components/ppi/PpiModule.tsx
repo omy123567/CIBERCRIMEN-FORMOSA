@@ -283,7 +283,7 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
     const defaultPpiData: Partial<Expediente> = {
       nroExpediente: '',
       anio: new Date().getFullYear().toString(),
-      tipoOficio: 'Oficio Judicial',
+      tipoOficio: 'Oficio J',
       tipoRequerimiento: 'Resguardo de Evidencia',
       delegacionId: delegacionId || 1,
       customFieldsJson: JSON.stringify({

@@ -29,7 +29,7 @@ export const GroupCasesModal: React.FC<GroupCasesModalProps> = ({
   const [oficioOrigen, setOficioOrigen] = useState('');
   const [juzgado, setJuzgado] = useState(juzgados[0] || 'Juzgado de Instrucción y Correccional N° 1 - Clorinda');
   const [dependencia, setDependencia] = useState(dependencias[0] || 'D.D.P.C.L.B. (Delegación Laguna Blanca)');
-  const [tipoOficio, setTipoOficio] = useState(oficios[0] || 'Oficio Judicial');
+  const [tipoOficio, setTipoOficio] = useState(oficios[0] || 'Oficio J');
   const [resumen, setResumen] = useState('');
   const [allEvidencePersons, setAllEvidencePersons] = useState<EvidencePerson[]>([]);
 

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, CheckCircle, FileText, Upload, Save, Building, Scale, Calendar } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import { X, CheckCircle, FileText, Upload, Save, Building, Scale, Calendar, Plus } from 'lucide-react';
 import { Expediente, DynamicCatalog, ExpedienteCustomFields } from '../../types/sgp';
 import { db, sgpManager } from '../../db/dexieDb';
 
@@ -19,15 +19,53 @@ export const RecepcionarOficioModal: React.FC<RecepcionarOficioModalProps> = ({
   onSuccess
 }) => {
   const juzgados = catalogs.filter((c) => c.category === 'Juzgado').map((c) => c.value);
-  const oficios = catalogs.filter((c) => c.category === 'Oficio').map((c) => c.value);
 
   const [nroExpediente, setNroExpediente] = useState('');
   const [nroOficio, setNroOficio] = useState('');
   const [anioOficio, setAnioOficio] = useState(new Date().getFullYear().toString());
   const [letrasOficio, setLetrasOficio] = useState('');
-  const [tipoOficio, setTipoOficio] = useState(oficios[0] || 'Oficio Judicial');
+  const [tipoOficio, setTipoOficio] = useState('Oficio J');
+  const [showAddOficio, setShowAddOficio] = useState(false);
+  const [newOficioInput, setNewOficioInput] = useState('');
+  const [localAddedOficios, setLocalAddedOficios] = useState<string[]>([]);
   const [juzgado, setJuzgado] = useState(juzgados[0] || 'Juzgado de Instrucción y Correccional N° 1 - Clorinda');
   const [imagenOficioUri, setImagenOficioUri] = useState<string>('');
+
+  const oficios = useMemo(() => {
+    const canonical = [
+      'Oficio J',
+      'Oficio V',
+      'Nota',
+      'Nota V',
+      'Memorandum',
+      'Dictamen',
+      'Proveido'
+    ];
+    const fromCatalog = catalogs
+      .filter((c) => c.category === 'Oficio')
+      .map((c) => c.value?.trim())
+      .filter(Boolean) as string[];
+    const combined = [...(fromCatalog.length > 0 ? fromCatalog : canonical), ...localAddedOficios];
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    for (const c of canonical) {
+      const match = combined.find((x) => x.toLowerCase() === c.toLowerCase());
+      if (match && !seen.has(match.toLowerCase())) {
+        seen.add(match.toLowerCase());
+        ordered.push(match);
+      }
+    }
+    for (const item of combined) {
+      if (!seen.has(item.toLowerCase())) {
+        seen.add(item.toLowerCase());
+        ordered.push(item);
+      }
+    }
+    if (tipoOficio && tipoOficio !== '__ADD_NEW__' && !seen.has(tipoOficio.toLowerCase())) {
+      ordered.push(tipoOficio);
+    }
+    return ordered;
+  }, [catalogs, localAddedOficios, tipoOficio]);
 
   if (!isOpen || !expediente) return null;
 
@@ -141,18 +179,67 @@ export const RecepcionarOficioModal: React.FC<RecepcionarOficioModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Tipo de Oficio (*)
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Tipo de Oficio (*)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddOficio((v) => !v);
+                    setNewOficioInput('');
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>{showAddOficio ? 'Cerrar' : 'Agregar otro'}</span>
+                </button>
+              </div>
               <select
                 value={tipoOficio}
-                onChange={(e) => setTipoOficio(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value === '__ADD_NEW__') {
+                    setShowAddOficio(true);
+                    setNewOficioInput('');
+                  } else {
+                    setShowAddOficio(false);
+                    setTipoOficio(e.target.value);
+                  }
+                }}
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
               >
                 {oficios.map((o, i) => (
                   <option key={i} value={o}>{o}</option>
                 ))}
+                <option value="__ADD_NEW__">+ Agregar otro...</option>
               </select>
+              {showAddOficio && (
+                <div className="mt-2 flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={newOficioInput}
+                    onChange={(e) => setNewOficioInput(e.target.value)}
+                    placeholder="Nuevo tipo de oficio..."
+                    className="flex-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const clean = newOficioInput.trim();
+                      if (!clean) return;
+                      await db.dynamicCatalogs.add({ category: 'Oficio', value: clean });
+                      sgpManager.notify();
+                      setLocalAddedOficios((prev) => [...prev, clean]);
+                      setTipoOficio(clean);
+                      setShowAddOficio(false);
+                      setNewOficioInput('');
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-bold bg-blue-600 text-white rounded-lg"
+                  >
+                    Agregar
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
