@@ -2386,10 +2386,7 @@ export function generateDenunciasReportDoc(
         return d.esPersonalPolicial ? `${base} [PPI: ${d.jerarquia || ''}]` : base;
       })
       .join(' | ');
-    const resumenParts = [
-      safeText(item.resumen, ''),
-      item.aiEncuadreLegal ? `Encuadre: ${item.aiEncuadreLegal}` : ''
-    ].filter(Boolean);
+    const resumenText = safeText(item.resumen, '-');
 
     return [
       safeText(item.fecha, '-'),
@@ -2399,13 +2396,13 @@ export function generateDenunciasReportDoc(
       safeText(item.juzgado, '-'),
       denFull,
       denunciadosStr || '-',
-      resumenParts.join('\n') || '-'
+      resumenText
     ];
   });
 
   autoTable(doc, {
     startY: currentY + 3,
-    head: [['Fecha', 'Tipo', 'N° / Año / Letras', 'Delitos / Carátula', 'Juzgado', 'Denunciante', 'Denunciado(s)', 'Resumen / Encuadre Legal']],
+    head: [['Fecha', 'Tipo', 'N° / Año / Letras', 'Delitos / Carátula', 'Juzgado', 'Denunciante', 'Denunciado(s)', 'Resumen']],
     body: detailRows.length > 0 ? detailRows : [['-', '-', '-', 'Sin registros en el filtro aplicado', '-', '-', '-', '-']],
     theme: 'grid',
     headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 7, fontStyle: 'bold' },

@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express, { Request, Response, NextFunction } from 'express';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
@@ -9,43 +10,8 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import Database from 'better-sqlite3';
 import QRCode from 'qrcode';
-import { GoogleGenAI, Type } from '@google/genai';
 import { initialCatalogsList, initialInstitutionalConfig, initialSgpBackup } from './src/db/sgpInitialData.ts';
 import { SisPolDelegacion, SisPolUser } from './src/types/sgp.ts';
-
-function getGeminiAiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build'
-      }
-    }
-  });
-}
-
-function isAllowedPublicUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
-    if (host === '::1' || host === '[::1]') return false;
-    const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-    if (ipv4Match) {
-      const [_, a, b] = ipv4Match.map(Number);
-      if (a === 0 || a === 10 || a === 127) return false;
-      if (a === 169 && b === 254) return false;
-      if (a === 172 && b >= 16 && b <= 31) return false;
-      if (a === 192 && b === 168) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -4379,25 +4345,9 @@ function setupApiRoutes(app: express.Express) {
       };
     });
 
-    const rawRegs = Array.isArray(body?.reglamentaciones) ? body.reglamentaciones : [];
-    const reglamentaciones = rawRegs.slice(0, 10).map((r: any, idx: number) => {
-      const tipo = r?.tipo === 'url' ? 'url' : r?.tipo === 'texto' ? 'texto' : 'archivo';
-      const rawUrl = r?.url ? String(r.url).trim() : '';
-      const safeUrl = tipo === 'url' && rawUrl && isAllowedPublicUrl(rawUrl) ? rawUrl : '';
-      return {
-        id: String(r?.id || `reg-${idx + 1}`),
-        tipo,
-        titulo: String(r?.titulo || safeUrl || 'Reglamentación adjunta').trim().slice(0, 200),
-        url: safeUrl || undefined,
-        contenido: r?.contenido ? String(r.contenido).slice(0, 3_500_000) : undefined,
-        mimeType: r?.mimeType ? String(r.mimeType).slice(0, 100) : undefined
-      };
-    });
-
     const hasPpi = denunciados.some((d: any) => d.esPersonalPolicial) ? 1 : 0;
     const resumen = String(body?.resumen || '').trim();
     const contenidoDenuncia = String(body?.contenidoDenuncia || '').trim().slice(0, 100_000);
-    const aiEncuadreLegal = String(body?.aiEncuadreLegal || '').trim().slice(0, 20_000);
     const delegacionId = Number(body?.delegacionId) || fallbackDelId || 1;
 
     return {
@@ -4414,193 +4364,13 @@ function setupApiRoutes(app: express.Express) {
         denunciadosJson: JSON.stringify(denunciados),
         resumen,
         contenidoDenuncia,
-        reglamentacionesJson: JSON.stringify(reglamentaciones),
-        aiEncuadreLegal,
+        reglamentacionesJson: '[]',
+        aiEncuadreLegal: '',
         hasPpi,
         delegacionId
       }
     };
   };
-
-  const aiAnalyzeLimiter = rateLimit({
-    windowMs: 60 * 1000,
-    max: 15,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: { error: 'Demasiadas solicitudes de análisis con IA. Aguarde unos segundos e intente nuevamente.' }
-  });
-
-  app.post('/api/denuncias/ai-analyze', requireAuth, aiAnalyzeLimiter, async (req: AuthedRequest, res: Response) => {
-    try {
-      const actor = req.authUser!;
-      if (actor.readOnly || (!actor.canCreate && !actor.canEdit)) {
-        return res.status(403).json({ error: 'Su rol no tiene permisos para utilizar la asistencia de carga.' });
-      }
-
-      const ai = getGeminiAiClient();
-      if (!ai) {
-        return res.status(503).json({
-          error: 'La clave de IA (GEMINI_API_KEY) no está configurada en el servidor. Configúrela en el panel de secretos o entorno del servidor.'
-        });
-      }
-
-      const b = req.body || {};
-      const contenidoDenuncia = String(b.contenidoDenuncia || '').trim().slice(0, 80_000);
-      const tipoDiligencia = b.tipoDiligencia === 'Expediente Judicial' ? 'Expediente Judicial' : 'Sumario de Prevención';
-      const availableDelitos: string[] = Array.isArray(b.availableDelitos)
-        ? b.availableDelitos.map((x: any) => String(x || '').trim()).filter(Boolean)
-        : ['Estafa', 'Defraudación'];
-      const currentDelitos: string[] = Array.isArray(b.selectedDelitos)
-        ? b.selectedDelitos.map((x: any) => String(x || '').trim()).filter(Boolean)
-        : [];
-
-      let rawRegs: any[] = Array.isArray(b.reglamentaciones) ? b.reglamentaciones.slice(0, 12) : [];
-      if (rawRegs.length === 0) {
-        try {
-          const storedRow = db.prepare("SELECT valueJson FROM app_settings WHERE key = 'denuncias_reglamentaciones'").get() as { valueJson: string } | undefined;
-          if (storedRow?.valueJson) {
-            const parsedRegs = JSON.parse(storedRow.valueJson);
-            if (Array.isArray(parsedRegs)) rawRegs = parsedRegs.slice(0, 12);
-          }
-        } catch {
-          // ignore malformed stored settings
-        }
-      }
-      const validatedUrls: string[] = [];
-      const parts: any[] = [];
-      const textNotes: string[] = [];
-
-      for (const r of rawRegs) {
-        if (r?.tipo === 'url' && r?.url) {
-          const urlStr = String(r.url).trim();
-          if (!isAllowedPublicUrl(urlStr)) {
-            return res.status(400).json({
-              error: `URL no permitida o inválida: ${urlStr}. Solo se admiten URLs públicas http/https.`
-            });
-          }
-          validatedUrls.push(urlStr);
-        } else if (r?.contenido) {
-          const contStr = String(r.contenido);
-          const titulo = String(r.titulo || 'Documento adjunto').slice(0, 120);
-          const dataUrlMatch = contStr.match(/^data:([^;]+);base64,(.+)$/);
-          if (dataUrlMatch) {
-            const mimeType = dataUrlMatch[1];
-            const base64Data = dataUrlMatch[2];
-            if (
-              mimeType === 'application/pdf' ||
-              mimeType.startsWith('image/') ||
-              mimeType.startsWith('text/')
-            ) {
-              parts.push({
-                inlineData: {
-                  mimeType,
-                  data: base64Data
-                }
-              });
-              textNotes.push(`Documento/Reglamentación adjunta: ${titulo} (${mimeType})`);
-            }
-          } else {
-            textNotes.push(`--- REGLAMENTACIÓN / TEXTO ADJUNTO: ${titulo} ---\n${contStr.slice(0, 30_000)}`);
-          }
-        }
-      }
-
-      if (!contenidoDenuncia && parts.length === 0 && validatedUrls.length === 0 && textNotes.length === 0) {
-        return res.status(400).json({
-          error: 'Ingrese el contenido de la denuncia o anexe un documento/URL reglamentaria para analizar.'
-        });
-      }
-
-      const systemPrompt = `Eres un asesor jurídico policial y pericial argentino especializado en el Código Penal de la Nación Argentina, la Ley 26.388 de Delitos Informáticos, el Código Procesal Penal de la Provincia de Formosa y normativas reglamentarias aplicables.
-Tu tarea es analizar el relato o contenido de una denuncia junto con las reglamentaciones o enlaces provistos y producir:
-1) "caratulaSugerida": Carátula formal policial/judicial en español (mayúsculas estándar policiales, por ejemplo: "P.S.I. ARTS. 172 Y 173 INC. 16 DEL CÓDIGO PENAL (ESTAFA Y DEFRAUDACIÓN INFORMÁTICA)" o similar según corresponda).
-2) "delitosSugeridos": Lista corta de figuras delictivas aplicables (por ejemplo: ["Estafa", "Defraudación"]). Prioriza coincidir exactamente con los nombres del catálogo disponible cuando apliquen: ${JSON.stringify(availableDelitos)}.
-3) "encuadreLegal": Fundamentación normativa precisa citando artículos del Código Penal Argentino, leyes complementarias (ej. Ley 26.388) y las reglamentaciones o URLs anexadas si corresponden.
-4) "resumenHecho": Resumen objetivo, claro, formal y circunstanciado de lo ocurrido (fecha aproximada/modalidad/perjuicio/maniobra/actores mencionados), listo para asentarse en el campo Resumen del Sumario o Expediente.
-5) "observacionesTecnicas": Recomendaciones breves de diligencias o preservación de evidencia digital/documental si aplica.`;
-
-      const userPrompt = [
-        `Tipo de actuación: ${tipoDiligencia}`,
-        currentDelitos.length > 0 ? `Delitos ya seleccionados por el operador: ${currentDelitos.join(', ')}` : '',
-        contenidoDenuncia ? `CONTENIDO DE LA DENUNCIA:\n${contenidoDenuncia}` : '',
-        textNotes.length > 0 ? `ANEXOS Y REGLAMENTACIONES:\n${textNotes.join('\n\n')}` : '',
-        validatedUrls.length > 0
-          ? `URLS DE REGLAMENTACIÓN / NORMATIVA A CONSULTAR:\n${validatedUrls.map((u) => `- ${u}`).join('\n')}`
-          : '',
-        validatedUrls.length > 0
-          ? 'Responde EXCLUSIVAMENTE con un objeto JSON válido con las claves exactas: "caratulaSugerida" (string), "delitosSugeridos" (string[]), "encuadreLegal" (string), "resumenHecho" (string), "observacionesTecnicas" (string).'
-          : ''
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-
-      parts.push({ text: userPrompt });
-
-      const config: any = {
-        systemInstruction: systemPrompt
-      };
-
-      if (validatedUrls.length > 0) {
-        config.tools = [{ urlContext: {} }];
-      } else {
-        config.responseMimeType = 'application/json';
-        config.responseSchema = {
-          type: Type.OBJECT,
-          properties: {
-            caratulaSugerida: { type: Type.STRING, description: 'Carátula formal del Sumario de Prevención' },
-            delitosSugeridos: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Delitos aplicables según Código Penal y catálogo'
-            },
-            encuadreLegal: { type: Type.STRING, description: 'Artículos del Código Penal y reglamentaciones aplicables' },
-            resumenHecho: { type: Type.STRING, description: 'Resumen formal y objetivo de los hechos denunciados' },
-            observacionesTecnicas: { type: Type.STRING, description: 'Sugerencias técnicas o periciales breves' }
-          },
-          required: ['caratulaSugerida', 'delitosSugeridos', 'encuadreLegal', 'resumenHecho']
-        };
-      }
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts },
-        config
-      });
-
-      const rawText = (response.text || '').trim();
-      let parsedJson: any = null;
-      try {
-        parsedJson = JSON.parse(rawText);
-      } catch {
-        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          parsedJson = JSON.parse(jsonMatch[0]);
-        }
-      }
-
-      if (!parsedJson || typeof parsedJson !== 'object') {
-        return res.status(502).json({
-          error: 'La respuesta del modelo de IA no tuvo el formato estructurado esperado. Intente nuevamente.'
-        });
-      }
-
-      res.json({
-        caratulaSugerida: String(parsedJson.caratulaSugerida || '').trim(),
-        delitosSugeridos: Array.isArray(parsedJson.delitosSugeridos)
-          ? parsedJson.delitosSugeridos.map((x: any) => String(x || '').trim()).filter(Boolean)
-          : [],
-        encuadreLegal: String(parsedJson.encuadreLegal || '').trim(),
-        resumenHecho: String(parsedJson.resumenHecho || '').trim(),
-        observacionesTecnicas: String(parsedJson.observacionesTecnicas || '').trim()
-      });
-    } catch (err: any) {
-      console.error('[POST /api/denuncias/ai-analyze error]:', err?.message || err);
-      const status = Number(err?.status) || 500;
-      res.status(status >= 400 && status < 600 ? status : 500).json({
-        error: err?.message || 'Error al procesar el análisis con IA.'
-      });
-    }
-  });
 
   app.get('/api/denuncias', requireAuth, (req: AuthedRequest, res: Response) => {
     const reqDelId = req.query.delegacionId ? Number(req.query.delegacionId) : null;
@@ -4814,87 +4584,6 @@ Tu tarea es analizar el relato o contenido de una denuncia junto con las reglame
       const modules = req.body;
       db.prepare("INSERT INTO app_settings (key, valueJson) VALUES ('nav_modules', ?) ON CONFLICT(key) DO UPDATE SET valueJson = excluded.valueJson").run(JSON.stringify(modules));
       return res.json({ success: true });
-    } catch (e: any) {
-      return res.status(500).json({ error: e.message });
-    }
-  });
-
-  // Denuncias Module Base Reglamentaciones / Normativas Endpoints
-  app.get('/api/settings/denuncias-reglamentaciones', requireAuth, (_req: Request, res: Response) => {
-    try {
-      const row = db.prepare("SELECT valueJson FROM app_settings WHERE key = 'denuncias_reglamentaciones'").get() as { valueJson: string } | undefined;
-      if (row && row.valueJson) {
-        const parsed = JSON.parse(row.valueJson);
-        return res.json(Array.isArray(parsed) ? parsed : []);
-      }
-      return res.json([]);
-    } catch (e: any) {
-      return res.status(500).json({ error: e.message });
-    }
-  });
-
-  app.post('/api/settings/denuncias-reglamentaciones', requireAuth, (req: AuthedRequest, res: Response) => {
-    const actor = req.authUser!;
-    if (actor.readOnly || (!actor.canCreate && !actor.canEdit && actor.rol !== 'superusuario')) {
-      return res.status(403).json({ error: 'Sin permisos para administrar reglamentaciones y normativas.' });
-    }
-    try {
-      const rawList = Array.isArray(req.body) ? req.body : req.body?.reglamentaciones;
-      if (!Array.isArray(rawList)) {
-        return res.status(400).json({ error: 'Formato inválido: se esperaba una lista de reglamentaciones.' });
-      }
-      if (rawList.length > 12) {
-        return res.status(400).json({ error: 'Se admite un máximo de 12 reglamentaciones o enlaces base.' });
-      }
-
-      const sanitized: any[] = [];
-      for (let idx = 0; idx < rawList.length; idx++) {
-        const r = rawList[idx] || {};
-        const tipo = r.tipo === 'url' ? 'url' : r.tipo === 'texto' ? 'texto' : 'archivo';
-        if (tipo === 'url') {
-          const urlStr = String(r.url || '').trim();
-          if (!isAllowedPublicUrl(urlStr)) {
-            return res.status(400).json({
-              error: `URL no permitida o inválida: ${urlStr || '(vacía)'}. Solo se admiten URLs públicas http/https.`
-            });
-          }
-          sanitized.push({
-            id: String(r.id || `reg-url-${idx + 1}`).slice(0, 80),
-            tipo: 'url',
-            titulo: String(r.titulo || urlStr).trim().slice(0, 200),
-            url: urlStr
-          });
-        } else {
-          const contenido = r.contenido ? String(r.contenido).slice(0, 7_500_000) : '';
-          if (!contenido) continue;
-          sanitized.push({
-            id: String(r.id || `reg-${idx + 1}`).slice(0, 80),
-            tipo,
-            titulo: String(r.titulo || 'Reglamentación adjunta').trim().slice(0, 200),
-            contenido,
-            mimeType: r.mimeType ? String(r.mimeType).slice(0, 120) : undefined
-          });
-        }
-      }
-
-      db.prepare("INSERT INTO app_settings (key, valueJson) VALUES ('denuncias_reglamentaciones', ?) ON CONFLICT(key) DO UPDATE SET valueJson = excluded.valueJson")
-        .run(JSON.stringify(sanitized));
-
-      recordAuditLog({
-        categoria: 'SISTEMA',
-        operacion: 'ACTUALIZAR_REGLAMENTACIONES_DENUNCIAS',
-        modulo: 'Denuncias y Expedientes',
-        entidad: 'app_settings',
-        entidadId: 'denuncias_reglamentaciones',
-        descripcion: `Actualizó ${sanitized.length} reglamentación(es)/normativa(s) base para el módulo Denuncias y Expedientes`,
-        usuario: actor.username,
-        usuarioNombre: actor.nombreApellido,
-        usuarioRol: actor.rol,
-        delegacionId: actor.delegacionId,
-        ipAddress: getClientIp(req)
-      });
-
-      return res.json({ success: true, reglamentaciones: sanitized });
     } catch (e: any) {
       return res.status(500).json({ error: e.message });
     }
@@ -5742,8 +5431,7 @@ async function startServer() {
       req.path.startsWith('/api/denuncias') ||
       req.path.startsWith('/api/personal') ||
       req.path.startsWith('/api/institutional-config') ||
-      req.path.startsWith('/api/maintenance/restore-period') ||
-      req.path.startsWith('/api/settings/denuncias-reglamentaciones')
+      req.path.startsWith('/api/maintenance/restore-period')
     ) {
       return largeJsonParser(req, res, next);
     }

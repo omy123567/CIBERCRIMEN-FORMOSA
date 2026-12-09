@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Plus,
   Search,
@@ -15,23 +15,15 @@ import {
   UserX,
   RotateCcw,
   BarChart3,
-  FileSpreadsheet,
-  Link2,
-  BookOpen,
-  Upload,
-  ChevronDown,
-  ChevronUp,
-  AlertCircle,
-  Loader2
+  FileSpreadsheet
 } from 'lucide-react';
 import {
   DenunciaRegistro,
-  DenunciaReglamentacionRef,
   DynamicCatalog,
   InstitutionalConfig,
   SisPolDelegacion
 } from '../../types/sgp';
-import { db, sgpManager, apiFetch } from '../../db/dexieDb';
+import { db, sgpManager } from '../../db/dexieDb';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { DenunciaFormModal } from './DenunciaFormModal';
 import { PdfPreviewModal } from '../common/PdfPreviewModal';
@@ -56,16 +48,6 @@ interface DenunciasModuleProps {
 }
 
 type TipoTab = 'TODOS' | 'Sumario de Prevención' | 'Expediente Judicial';
-
-function isSafeHttpUrl(raw?: string): boolean {
-  if (!raw) return false;
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
 
 export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
   denuncias,
@@ -95,152 +77,6 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
     paperSize: 'legal',
     orientation: 'landscape'
   });
-
-  // Module-level Reglamentaciones / Normativas Base (at the start of Denuncias y Expedientes)
-  const [moduleReglamentaciones, setModuleReglamentaciones] = useState<DenunciaReglamentacionRef[]>([]);
-  const [showRegPanel, setShowRegPanel] = useState(false);
-  const [regUrlTitle, setRegUrlTitle] = useState('');
-  const [regUrlInput, setRegUrlInput] = useState('');
-  const [regSaving, setRegSaving] = useState(false);
-  const [regError, setRegError] = useState<string | null>(null);
-  const regFileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const canManageReglamentaciones = perms.canCreate || perms.canEdit;
-
-  useEffect(() => {
-    let cancelled = false;
-    apiFetch('/api/settings/denuncias-reglamentaciones')
-      .then((res) => (res.ok ? res.json() : []))
-      .then((list) => {
-        if (!cancelled && Array.isArray(list)) {
-          setModuleReglamentaciones(list);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const persistModuleReglamentaciones = async (nextList: DenunciaReglamentacionRef[]) => {
-    setRegSaving(true);
-    setRegError(null);
-    try {
-      const res = await apiFetch('/api/settings/denuncias-reglamentaciones', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reglamentaciones: nextList })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setRegError(data?.error || 'No se pudieron guardar las reglamentaciones en el servidor.');
-        return false;
-      }
-      if (Array.isArray(data.reglamentaciones)) {
-        setModuleReglamentaciones(data.reglamentaciones);
-      } else {
-        setModuleReglamentaciones(nextList);
-      }
-      return true;
-    } catch (err: any) {
-      setRegError(err?.message || 'Error de conexión al guardar reglamentaciones.');
-      return false;
-    } finally {
-      setRegSaving(false);
-    }
-  };
-
-  const handleUploadModuleReg = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (files.length === 0) return;
-    setRegError(null);
-
-    if (moduleReglamentaciones.length + files.length > 12) {
-      setRegError('Puede cargar un máximo de 12 reglamentaciones o enlaces base.');
-      return;
-    }
-
-    const added: DenunciaReglamentacionRef[] = [];
-    for (const file of files) {
-      if (file.size > 5 * 1024 * 1024) {
-        setRegError(`El archivo "${file.name}" supera el máximo permitido de 5 MB.`);
-        continue;
-      }
-
-      const isTextLike =
-        file.type.startsWith('text/') ||
-        /\.(txt|md|csv|json)$/i.test(file.name);
-
-      if (isTextLike) {
-        const textContent = await file.text();
-        added.push({
-          id: `reg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          tipo: 'texto',
-          titulo: file.name,
-          contenido: textContent.slice(0, 60000),
-          mimeType: file.type || 'text/plain'
-        });
-      } else {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('Error leyendo archivo'));
-          reader.readAsDataURL(file);
-        });
-        added.push({
-          id: `reg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          tipo: 'archivo',
-          titulo: file.name,
-          contenido: dataUrl,
-          mimeType: file.type || 'application/pdf'
-        });
-      }
-    }
-
-    if (added.length > 0) {
-      await persistModuleReglamentaciones([...moduleReglamentaciones, ...added]);
-    }
-  };
-
-  const handleAddModuleRegUrl = async () => {
-    const raw = regUrlInput.trim();
-    if (!raw) return;
-    setRegError(null);
-    try {
-      const parsed = new URL(raw);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        setRegError('La URL reglamentaria debe comenzar con http:// o https://.');
-        return;
-      }
-      if (moduleReglamentaciones.length >= 12) {
-        setRegError('Puede cargar un máximo de 12 reglamentaciones o enlaces base.');
-        return;
-      }
-      const titulo = regUrlTitle.trim() || `${parsed.hostname}${parsed.pathname !== '/' ? parsed.pathname : ''}`.slice(0, 80);
-      const nextList: DenunciaReglamentacionRef[] = [
-        ...moduleReglamentaciones,
-        {
-          id: `reg-url-${Date.now()}`,
-          tipo: 'url',
-          titulo,
-          url: parsed.toString()
-        }
-      ];
-      const ok = await persistModuleReglamentaciones(nextList);
-      if (ok) {
-        setRegUrlInput('');
-        setRegUrlTitle('');
-      }
-    } catch {
-      setRegError('Ingrese una URL válida (ej. https://servicios.infoleg.gob.ar/...).');
-    }
-  };
-
-  const handleRemoveModuleReg = async (id: string) => {
-    const nextList = moduleReglamentaciones.filter((r) => r.id !== id);
-    await persistModuleReglamentaciones(nextList);
-  };
 
   const delegacionMap = useMemo(() => {
     const map = new Map<number, SisPolDelegacion>();
@@ -346,7 +182,6 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
         item.tipoDiligencia === 'Sumario de Prevención' ? item.caratula : '',
         item.juzgado,
         item.resumen,
-        item.aiEncuadreLegal,
         denText,
         denunciadosText
       ]
@@ -483,7 +318,6 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
       'Domicilio Denunciante',
       'Denunciados',
       'Personal Policial (PPI)',
-      'Encuadre Legal',
       'Resumen'
     ];
     const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -513,7 +347,6 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
         item.denunciante?.domicilio || '',
         denunciadosStr,
         hasPpi,
-        item.aiEncuadreLegal || '',
         item.resumen
       ]
         .map(esc)
@@ -538,7 +371,7 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
             Denuncias y Expedientes
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Registro discriminado de Sumarios de Prevención (con tipificación de delitos y asistencia normativa IA) y Expedientes Judiciales
+            Registro discriminado de Sumarios de Prevención (con tipificación de delitos) y Expedientes Judiciales
           </p>
         </div>
 
@@ -592,176 +425,6 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
             </button>
           )}
         </div>
-      </div>
-
-      {/* Reglamentaciones, Normativas y Documentos Base (Inicio del Módulo) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-900/70">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="p-2 rounded-lg bg-blue-600/10 text-blue-600 dark:text-blue-400 shrink-0">
-              <BookOpen className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  Reglamentaciones, Normativas y Documentos Anexados
-                </h2>
-                <span className="px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                  {moduleReglamentaciones.length}/12
-                </span>
-                {regSaving && (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    Guardando...
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                Leyes, Código Penal, protocolos o URLs de consulta automática para la caratulación con IA en todo el módulo
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowRegPanel((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors shrink-0"
-          >
-            {showRegPanel ? (
-              <>
-                <ChevronUp className="w-3.5 h-3.5" />
-                Ocultar Panel
-              </>
-            ) : (
-              <>
-                <ChevronDown className="w-3.5 h-3.5" />
-                Cargar / Gestionar Normativas
-              </>
-            )}
-          </button>
-        </div>
-
-        {showRegPanel && (
-          <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-            {regError && (
-              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{regError}</span>
-              </div>
-            )}
-
-            {canManageReglamentaciones && (
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                    Anexe archivos PDF, imágenes o texto (.txt/.md), o vincule enlaces públicos oficiales (InfoLEG, boletines, reglamentos):
-                  </span>
-                  <div>
-                    <input
-                      ref={regFileInputRef}
-                      type="file"
-                      multiple
-                      accept=".pdf,.txt,.md,.csv,image/*"
-                      className="hidden"
-                      onChange={handleUploadModuleReg}
-                    />
-                    <button
-                      type="button"
-                      disabled={regSaving}
-                      onClick={() => regFileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
-                    >
-                      <Upload className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                      Anexar PDF / Imagen / TXT
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                  <input
-                    type="text"
-                    value={regUrlTitle}
-                    onChange={(e) => setRegUrlTitle(e.target.value)}
-                    placeholder="Título breve (ej. Ley 26.388 Delitos Informáticos)"
-                    className="sm:col-span-4 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-hidden focus:ring-2 focus:ring-blue-500"
-                  />
-                  <input
-                    type="url"
-                    value={regUrlInput}
-                    onChange={(e) => setRegUrlInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddModuleRegUrl();
-                      }
-                    }}
-                    placeholder="https://... (URL de ley, código, decreto o protocolo)"
-                    className="sm:col-span-6 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-hidden focus:ring-2 focus:ring-blue-500"
-                  />
-                  <button
-                    type="button"
-                    disabled={regSaving}
-                    onClick={handleAddModuleRegUrl}
-                    className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 disabled:opacity-50 transition-colors"
-                  >
-                    <Link2 className="w-3.5 h-3.5" />
-                    Anexar URL
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {moduleReglamentaciones.length === 0 ? (
-              <div className="text-xs text-slate-500 dark:text-slate-400 italic py-2">
-                No hay normativas adicionales cargadas. Por defecto la IA aplica el Código Penal Argentino y la Ley 26.388.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                {moduleReglamentaciones.map((reg) => (
-                  <div
-                    key={reg.id}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {reg.tipo === 'url' ? (
-                        <Link2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                      ) : (
-                        <FileText className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                      )}
-                      <div className="min-w-0">
-                        <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">
-                          {reg.titulo}
-                        </div>
-                        {reg.url && isSafeHttpUrl(reg.url) && (
-                          <a
-                            href={reg.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline block truncate"
-                          >
-                            {reg.url}
-                          </a>
-                        )}
-                      </div>
-                    </div>
-
-                    {canManageReglamentaciones && (
-                      <button
-                        type="button"
-                        disabled={regSaving}
-                        onClick={() => handleRemoveModuleReg(reg.id)}
-                        className="p-1 text-slate-400 hover:text-rose-600 rounded shrink-0"
-                        title="Quitar normativa"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Summary Strip */}
@@ -1516,18 +1179,6 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
                 </div>
               </div>
 
-              {detailItem.aiEncuadreLegal && (
-                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
-                  <div className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400 mb-1.5 flex items-center gap-1.5">
-                    <BookOpen className="w-3.5 h-3.5" />
-                    Encuadre Legal (Código Penal / Reglamentaciones)
-                  </div>
-                  <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
-                    {detailItem.aiEncuadreLegal}
-                  </p>
-                </div>
-              )}
-
               {/* Resumen */}
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
                 <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
@@ -1548,36 +1199,6 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
                   </p>
                 </div>
               )}
-
-              {Array.isArray(detailItem.reglamentaciones) && detailItem.reglamentaciones.length > 0 && (
-                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-2">
-                  <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Reglamentaciones y Anexos ({detailItem.reglamentaciones.length})
-                  </div>
-                  <div className="space-y-1.5">
-                    {detailItem.reglamentaciones.map((reg) => (
-                      <div key={reg.id} className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
-                        {reg.tipo === 'url' ? (
-                          <Link2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                        ) : (
-                          <FileText className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                        )}
-                        <span className="font-medium">{reg.titulo}</span>
-                        {reg.url && isSafeHttpUrl(reg.url) && (
-                          <a
-                            href={reg.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-blue-600 dark:text-blue-400 hover:underline truncate"
-                          >
-                            {reg.url}
-                          </a>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         </div>
@@ -1595,7 +1216,6 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
         catalogs={catalogs}
         delegaciones={delegaciones}
         activeDelegacionId={activeDelegacionId}
-        moduleReglamentaciones={moduleReglamentaciones}
       />
 
       {/* Delete Confirmation */}

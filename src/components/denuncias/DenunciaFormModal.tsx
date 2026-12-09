@@ -10,13 +10,9 @@ import {
   Scale,
   FileText,
   AlertCircle,
-  Sparkles,
-  Link2,
   Upload,
   Pencil,
   Check,
-  Loader2,
-  BookOpen,
   Settings2
 } from 'lucide-react';
 import {
@@ -24,11 +20,10 @@ import {
   DenunciaDiligenciaTipo,
   DenunciaDenunciante,
   DenunciaDenunciado,
-  DenunciaReglamentacionRef,
   DynamicCatalog,
   SisPolDelegacion
 } from '../../types/sgp';
-import { db, sgpManager, apiFetch } from '../../db/dexieDb';
+import { db, sgpManager } from '../../db/dexieDb';
 
 interface DenunciaFormModalProps {
   isOpen: boolean;
@@ -38,7 +33,6 @@ interface DenunciaFormModalProps {
   catalogs: DynamicCatalog[];
   delegaciones: SisPolDelegacion[];
   activeDelegacionId: number;
-  moduleReglamentaciones?: DenunciaReglamentacionRef[];
 }
 
 const DEFAULT_DELITOS = ['Estafa', 'Defraudación'];
@@ -107,8 +101,7 @@ export const DenunciaFormModal: React.FC<DenunciaFormModalProps> = ({
   initialData,
   catalogs,
   delegaciones,
-  activeDelegacionId,
-  moduleReglamentaciones = []
+  activeDelegacionId
 }) => {
   const isEdit = Boolean(initialData?.id);
 
@@ -168,14 +161,8 @@ export const DenunciaFormModal: React.FC<DenunciaFormModalProps> = ({
 
   const [denunciados, setDenunciados] = useState<DenunciaDenunciado[]>([createEmptyDenunciado(1)]);
 
-  // Contenido Denuncia, Reglamentaciones heredadas & IA
+  // Contenido Denuncia & Resumen
   const [contenidoDenuncia, setContenidoDenuncia] = useState<string>('');
-  const [reglamentaciones, setReglamentaciones] = useState<DenunciaReglamentacionRef[]>([]);
-  const [aiEncuadreLegal, setAiEncuadreLegal] = useState<string>('');
-  const [aiObservaciones, setAiObservaciones] = useState<string | null>(null);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [aiLoading, setAiLoading] = useState<boolean>(false);
-
   const [resumen, setResumen] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -198,8 +185,6 @@ export const DenunciaFormModal: React.FC<DenunciaFormModalProps> = ({
     initializedOpenKeyRef.current = openKey;
 
     setErrorMsg(null);
-    setAiError(null);
-    setAiObservaciones(null);
     setDelitoActionMsg(null);
     setShowDelitoManager(false);
     setNewDelitoName('');
@@ -240,8 +225,6 @@ export const DenunciaFormModal: React.FC<DenunciaFormModalProps> = ({
           : [createEmptyDenunciado(1)]
       );
       setContenidoDenuncia(initialData.contenidoDenuncia || '');
-      setReglamentaciones(Array.isArray(initialData.reglamentaciones) ? initialData.reglamentaciones : []);
-      setAiEncuadreLegal(initialData.aiEncuadreLegal || '');
       setResumen(initialData.resumen || '');
     } else {
       const targetDelId = activeDelegacionId || delegaciones[0]?.id || 1;
@@ -259,8 +242,6 @@ export const DenunciaFormModal: React.FC<DenunciaFormModalProps> = ({
       setDenunciante({ apellido: '', nombre: '', dni: '', ocupacion: '', domicilio: '' });
       setDenunciados([createEmptyDenunciado(1)]);
       setContenidoDenuncia('');
-      setReglamentaciones([]);
-      setAiEncuadreLegal('');
       setResumen('');
     }
   }, [isOpen, initialData, activeDelegacionId, delegaciones]);
@@ -457,107 +438,15 @@ export const DenunciaFormModal: React.FC<DenunciaFormModalProps> = ({
     e.target.value = '';
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
-      setAiError('El archivo de texto no puede superar los 2 MB.');
+      setErrorMsg('El archivo de texto no puede superar los 2 MB.');
       return;
     }
     try {
       const text = await file.text();
       setContenidoDenuncia((prev) => (prev ? `${prev}\n\n${text}` : text));
-      setAiError(null);
+      setErrorMsg(null);
     } catch {
-      setAiError('No se pudo leer el archivo de texto seleccionado.');
-    }
-  };
-
-  const effectiveReglamentaciones = (() => {
-    const map = new Map<string, DenunciaReglamentacionRef>();
-    for (const r of moduleReglamentaciones) {
-      if (r?.id) map.set(r.id, r);
-    }
-    for (const r of reglamentaciones) {
-      if (r?.id && !map.has(r.id)) map.set(r.id, r);
-    }
-    return Array.from(map.values()).slice(0, 12);
-  })();
-
-  const handleAnalyzeWithAi = async () => {
-    setAiError(null);
-    setAiObservaciones(null);
-
-    if (!contenidoDenuncia.trim() && effectiveReglamentaciones.length === 0) {
-      setAiError('Ingrese el contenido de la denuncia o cargue reglamentaciones en el inicio del módulo antes de analizar con IA.');
-      return;
-    }
-
-    setAiLoading(true);
-    try {
-      const res = await apiFetch('/api/denuncias/ai-analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contenidoDenuncia: contenidoDenuncia.trim(),
-          tipoDiligencia,
-          availableDelitos: delitoCatalogItems.map((d) => d.value),
-          selectedDelitos,
-          reglamentaciones: effectiveReglamentaciones
-        })
-      });
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setAiError(data?.error || `Error del servidor (${res.status}) al analizar la denuncia.`);
-        return;
-      }
-
-      if (tipoDiligencia === 'Sumario de Prevención') {
-        let nextSelected = [...selectedDelitos];
-        if (Array.isArray(data.delitosSugeridos) && data.delitosSugeridos.length > 0) {
-          for (const rawSug of data.delitosSugeridos) {
-            const cleanSug = String(rawSug || '').trim();
-            if (!cleanSug) continue;
-            const matchCatalog = delitoCatalogItems.find(
-              (c) => c.value.toLowerCase() === cleanSug.toLowerCase()
-            );
-            const targetVal = matchCatalog ? matchCatalog.value : cleanSug;
-            if (!matchCatalog) {
-              try {
-                await db.dynamicCatalogs.add({
-                  category: 'Delitos',
-                  value: targetVal,
-                  delegacionId: delegacionId || 1
-                });
-              } catch {
-                // ignore duplicate catalog insert
-              }
-            }
-            if (!nextSelected.some((x) => x.toLowerCase() === targetVal.toLowerCase())) {
-              nextSelected.push(targetVal);
-            }
-          }
-          setSelectedDelitos(nextSelected);
-          lastAutoCaratulaRef.current = nextSelected.join(', ');
-          sgpManager.notify();
-        }
-        if (data.caratulaSugerida) {
-          setCaratula(data.caratulaSugerida);
-        } else if (nextSelected.length > 0) {
-          setCaratula(nextSelected.join(', '));
-        }
-      }
-
-      if (data.encuadreLegal) {
-        setAiEncuadreLegal(data.encuadreLegal);
-      }
-      if (data.resumenHecho) {
-        setResumen(data.resumenHecho);
-      }
-      if (data.observacionesTecnicas) {
-        setAiObservaciones(data.observacionesTecnicas);
-      }
-    } catch (err: any) {
-      setAiError(err?.message || 'Error de conexión al ejecutar la caratulación con IA.');
-    } finally {
-      setAiLoading(false);
+      setErrorMsg('No se pudo leer el archivo de texto seleccionado.');
     }
   };
 
@@ -571,7 +460,7 @@ export const DenunciaFormModal: React.FC<DenunciaFormModalProps> = ({
     }
 
     if (tipoDiligencia === 'Sumario de Prevención' && !caratula.trim()) {
-      setErrorMsg('Ingrese la Carátula para el Sumario de Prevención (o utilice la asistencia de IA).');
+      setErrorMsg('Ingrese la Carátula para el Sumario de Prevención.');
       return;
     }
 
@@ -618,8 +507,8 @@ export const DenunciaFormModal: React.FC<DenunciaFormModalProps> = ({
       denunciados: cleanDenunciados,
       resumen: resumen.trim(),
       contenidoDenuncia: contenidoDenuncia.trim(),
-      reglamentaciones,
-      aiEncuadreLegal: aiEncuadreLegal.trim(),
+      reglamentaciones: [],
+      aiEncuadreLegal: '',
       hasPpi: cleanDenunciados.some((d) => d.esPersonalPolicial),
       delegacionId: delegacionId || 1
     };
@@ -701,7 +590,7 @@ export const DenunciaFormModal: React.FC<DenunciaFormModalProps> = ({
                 {isEdit ? 'Editar Registro de Denuncia / Expediente' : 'Nuevo Registro — Denuncias y Expedientes'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Carga unificada con clasificación múltiple de delitos, análisis normativo IA y sincronización a Personas / PPI
+                Carga unificada con clasificación múltiple de delitos y sincronización a Personas / PPI
               </p>
             </div>
           </div>
@@ -1242,12 +1131,12 @@ export const DenunciaFormModal: React.FC<DenunciaFormModalProps> = ({
             </div>
           </section>
 
-          {/* 4. Contenido de la Denuncia y Caratulación IA */}
+          {/* 4. Contenido de la Denuncia */}
           <section className="space-y-3.5 p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                <BookOpen className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                4. Contenido de la Denuncia y Caratulación IA
+                <FileText className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                4. Contenido / Relato de la Denuncia
               </h3>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1266,95 +1155,22 @@ export const DenunciaFormModal: React.FC<DenunciaFormModalProps> = ({
                   <Upload className="w-3.5 h-3.5" />
                   Cargar Texto (.txt)
                 </button>
-
-                <button
-                  type="button"
-                  disabled={aiLoading}
-                  onClick={handleAnalyzeWithAi}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white shadow-xs transition-colors"
-                >
-                  {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                  {aiLoading ? 'Analizando con IA...' : 'Caratular y Resumir con IA'}
-                </button>
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Contenido / Relato Completo de la Denuncia
-              </label>
               <textarea
                 rows={4}
                 value={contenidoDenuncia}
                 onChange={(e) => setContenidoDenuncia(e.target.value)}
-                placeholder="Pegue o redacte aquí el texto completo de la denuncia recibida para encuadrarla conforme al Código Penal Argentino, Ley 26.388 y las normativas cargadas al inicio del módulo..."
+                placeholder="Pegue o redacte aquí el relato completo de la denuncia recibida..."
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-hidden resize-y"
               />
             </div>
-
-            {/* Active Module Reglamentaciones Info Bar */}
-            <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700/80 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                  <BookOpen className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                  Normativas / Reglamentaciones Base del Módulo ({effectiveReglamentaciones.length})
-                </span>
-                <span className="text-slate-400 dark:text-slate-500">
-                  Se administran al inicio del módulo Denuncias y Expedientes
-                </span>
-              </div>
-              {effectiveReglamentaciones.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {effectiveReglamentaciones.map((reg) => (
-                    <span
-                      key={reg.id}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300 max-w-full"
-                    >
-                      {reg.tipo === 'url' ? (
-                        <Link2 className="w-3 h-3 text-blue-600 shrink-0" />
-                      ) : (
-                        <FileText className="w-3 h-3 text-indigo-600 shrink-0" />
-                      )}
-                      <span className="truncate max-w-[220px]">{reg.titulo}</span>
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Sin documentos adicionales cargados; la IA utilizará el Código Penal Argentino y la Ley 26.388 por defecto.
-                </p>
-              )}
-            </div>
-
-            {aiError && (
-              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{aiError}</span>
-              </div>
-            )}
-
-            {aiObservaciones && (
-              <div className="p-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 text-xs">
-                <span className="font-bold">Sugerencia Técnica / Diligencias:</span> {aiObservaciones}
-              </div>
-            )}
           </section>
 
-          {/* 5. Encuadre Legal y Resumen */}
+          {/* 5. Resumen */}
           <section className="space-y-4">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                Encuadre Legal (Código Penal / Reglamentaciones Aplicables)
-              </label>
-              <textarea
-                rows={2}
-                value={aiEncuadreLegal}
-                onChange={(e) => setAiEncuadreLegal(e.target.value)}
-                placeholder="Artículos aplicables del Código Penal Argentino, Ley 26.388 o reglamentaciones citadas..."
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-hidden resize-y"
-              />
-            </div>
-
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
                 5. Resumen de lo Ocurrido / Actuación
