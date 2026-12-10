@@ -488,13 +488,13 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     }
 
     const isSuper = rol === 'superusuario';
-    const cleanPass = isSuper ? password.trim() : '';
-    if (isSuper && !editingUser && !cleanPass) {
-      setUserError('Debe asignar una contraseña inicial para el Superusuario.');
+    const cleanPass = password.trim();
+    if ((!editingUser || editingUser.hasPassword === false) && !cleanPass) {
+      setUserError('Debe asignar una contraseña inicial para el usuario.');
       return;
     }
 
-    if (isSuper && cleanPass && (cleanPass.length < 8 || !/[A-Za-z]/.test(cleanPass) || !/\d/.test(cleanPass))) {
+    if (cleanPass && (cleanPass.length < 8 || !/[A-Za-z]/.test(cleanPass) || !/\d/.test(cleanPass))) {
       setUserError('La contraseña debe tener al menos 8 caracteres e incluir letras y números.');
       return;
     }
@@ -511,7 +511,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
         nombreApellido: nombreApellido.trim(),
         email: email.trim(),
         username: username.trim(),
-        ...(isSuper && cleanPass ? { password: cleanPass } : {}),
+        ...(cleanPass ? { password: cleanPass } : {}),
         rol,
         delegacionId,
         readOnly: effectiveReadOnly,
@@ -991,6 +991,11 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                         <td className="p-3.5">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-200">{u.username}</span>
+                            {u.hasPassword === false && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                                Sin clave
+                              </span>
+                            )}
                             {u.totpEnabled && (
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
                                 <Smartphone className="w-2.5 h-2.5" />
@@ -1087,7 +1092,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                           )}
                         </td>
                         <td className="p-3.5 text-right space-x-1 whitespace-nowrap">
-                          {isSuper && perms.isSuperuser && u.id && (
+                          {actorCanTarget && (perms.isSuperuser || perms.canChangeUserPasswords) && u.id && (
                             <button
                               onClick={() => {
                                 setChangePwTarget({ id: u.id!, username: u.username, nombreApellido: u.nombreApellido });
@@ -1098,7 +1103,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                                 setChangePwError(null);
                               }}
                               className="p-1.5 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/60 rounded-lg transition-colors"
-                              title="Cambiar contraseña de Superusuario"
+                              title={isSuper ? 'Cambiar contraseña de Superusuario' : 'Cambiar contraseña del usuario'}
                             >
                               <Key className="w-4 h-4" />
                             </button>
@@ -1585,39 +1590,31 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                 </div>
 
                 <div>
-                  {rol === 'superusuario' ? (
-                    <>
-                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        {editingUser ? 'Nueva Contraseña Superusuario (opcional)' : 'Contraseña Superusuario *'}
-                      </label>
-                      <div className="relative">
-                        <input
-                          type={showPassword ? 'text' : 'password'}
-                          required={!editingUser}
-                          autoComplete="new-password"
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder={editingUser ? 'Dejar vacío para mantener la actual' : 'Mín. 8 caracteres (letras y números)'}
-                          className="w-full px-3 py-2 pr-9 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 font-mono"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((prev) => !prev)}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                          title={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                        >
-                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                      <span className="text-[10px] text-slate-400 mt-0.5 block">
-                        Política de seguridad: mínimo 8 caracteres con al menos una letra y un número.
-                      </span>
-                    </>
-                  ) : (
-                    <div className="p-2.5 bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] text-slate-600 dark:text-slate-300">
-                      <strong className="text-slate-800 dark:text-white">Acceso sin contraseña:</strong> Este rol ingresa únicamente con su nombre de usuario (y 2FA si se habilita).
-                    </div>
-                  )}
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    {editingUser && editingUser.hasPassword !== false ? 'Nueva Contraseña (opcional)' : 'Contraseña *'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required={!editingUser || editingUser.hasPassword === false}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={editingUser && editingUser.hasPassword !== false ? 'Dejar vacío para mantener la actual' : 'Mín. 8 caracteres (letras y números)'}
+                      className="w-full px-3 py-2 pr-9 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      title={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">
+                    Política de seguridad: mínimo 8 caracteres con al menos una letra y un número.
+                  </span>
                 </div>
 
                 <div>
@@ -2329,7 +2326,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
             onSubmit={async (e) => {
               e.preventDefault();
               setReset2faError(null);
-              if (perms.isSuperuser && !reset2faPassword.trim()) {
+              if (!reset2faPassword.trim()) {
                 setReset2faError('Ingrese su contraseña actual para confirmar.');
                 return;
               }
@@ -2337,7 +2334,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
               try {
                 await sgpManager.adminDisableUserTwoFactor(
                   reset2faTarget.id,
-                  perms.isSuperuser ? reset2faPassword : ''
+                  reset2faPassword
                 );
                 setActionFeedback({
                   success: true,
@@ -2378,22 +2375,20 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                 <span>{reset2faError}</span>
               </div>
             )}
-            {perms.isSuperuser && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Su Contraseña Actual (Superusuario)
-                </label>
-                <input
-                  type="password"
-                  required
-                  autoFocus
-                  value={reset2faPassword}
-                  onChange={(e) => setReset2faPassword(e.target.value)}
-                  placeholder="Confirme su contraseña actual"
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs"
-                />
-              </div>
-            )}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Su Contraseña Actual *
+              </label>
+              <input
+                type="password"
+                required
+                autoFocus
+                value={reset2faPassword}
+                onChange={(e) => setReset2faPassword(e.target.value)}
+                placeholder="Confirme su contraseña actual"
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs"
+              />
+            </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
               <button
                 type="button"
@@ -2611,19 +2606,15 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                 onSubmit={async (e) => {
                   e.preventDefault();
                   setSetup2faError(null);
-                  if (!setup2faCode.trim() || (perms.isSuperuser && !setup2faActorPass.trim())) {
-                    setSetup2faError(
-                      perms.isSuperuser
-                        ? 'Ingrese el código de 6 dígitos de Google Authenticator y su contraseña actual.'
-                        : 'Ingrese el código de 6 dígitos de Google Authenticator.'
-                    );
+                  if (!setup2faCode.trim() || !setup2faActorPass.trim()) {
+                    setSetup2faError('Ingrese el código de 6 dígitos de Google Authenticator y su contraseña actual.');
                     return;
                   }
                   setSetup2faLoading(true);
                   try {
                     const res = await sgpManager.adminEnableUserTwoFactor(
                       setup2faTarget.id,
-                      perms.isSuperuser ? setup2faActorPass : '',
+                      setup2faActorPass,
                       setup2faCode
                     );
                     setSetup2faBackupCodes(res.backupCodes);
@@ -2688,21 +2679,19 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                   />
                 </div>
 
-                {perms.isSuperuser && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Su Contraseña Actual (Confirmación) *
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      value={setup2faActorPass}
-                      onChange={(e) => setSetup2faActorPass(e.target.value)}
-                      placeholder="Confirme con su contraseña actual"
-                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs"
-                    />
-                  </div>
-                )}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Su Contraseña Actual (Confirmación) *
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={setup2faActorPass}
+                    onChange={(e) => setSetup2faActorPass(e.target.value)}
+                    placeholder="Confirme con su contraseña actual"
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs"
+                  />
+                </div>
 
                 <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                   <button

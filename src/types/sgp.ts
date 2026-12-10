@@ -454,6 +454,7 @@ export interface SisPolUser {
   allowedDelegacionIds?: number[];
   canAdminModules?: boolean;
   totpEnabled?: boolean;
+  hasPassword?: boolean;
 }
 
 export interface TrustedDeviceInfo {

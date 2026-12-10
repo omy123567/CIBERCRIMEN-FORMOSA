@@ -555,16 +555,14 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </div>
 
-              {/* Action: Change Password (Superusuario only) */}
-              {currentUser.rol === 'superusuario' && (
-                <button
-                  onClick={onOpenChangePassword}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-slate-300 hover:text-white hover:bg-slate-800 rounded-xl transition-colors text-left"
-                >
-                  <KeyRound className="w-4 h-4 text-blue-400" />
-                  <span>Cambiar Mi Contraseña</span>
-                </button>
-              )}
+              {/* Action: Change Password */}
+              <button
+                onClick={onOpenChangePassword}
+                className="w-full flex items-center gap-2 px-3 py-2 text-slate-300 hover:text-white hover:bg-slate-800 rounded-xl transition-colors text-left"
+              >
+                <KeyRound className="w-4 h-4 text-blue-400" />
+                <span>Cambiar Mi Contraseña</span>
+              </button>
 
               {/* Action: 2FA Google Authenticator & Trusted Devices */}
               {onOpenTwoFactor && (

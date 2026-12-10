@@ -689,12 +689,11 @@ function initializeSchema() {
     console.warn('[Denuncias module migration warning]:', err);
   }
 
-  // Transparently migrate any legacy plaintext passwords for Superusuario and remove passwords for all other roles
+  // Transparently migrate any legacy plaintext passwords across all user roles
   try {
-    db.prepare("UPDATE users SET password = '' WHERE rol != 'superusuario' AND password != ''").run();
-    const superUsers = db.prepare("SELECT id, password FROM users WHERE rol = 'superusuario'").all() as { id: number; password: string }[];
+    const allUsersWithPw = db.prepare("SELECT id, password FROM users WHERE password != ''").all() as { id: number; password: string }[];
     const updatePw = db.prepare('UPDATE users SET password = ? WHERE id = ?');
-    for (const u of superUsers) {
+    for (const u of allUsersWithPw) {
       if (u.password && !String(u.password).startsWith('scrypt$')) {
         updatePw.run(hashPassword(String(u.password)), u.id);
       }
@@ -925,6 +924,7 @@ interface AuthUser {
   canAdminModules: boolean;
   allDelegacionesAccess: boolean;
   totpEnabled: boolean;
+  hasPassword: boolean;
 }
 
 interface AuthedRequest extends Request {
@@ -974,7 +974,8 @@ function sanitizeUserRow(u: any): AuthUser {
     allowedDelegacionIds,
     canAdminModules: isSuper ? true : (isReadOnly ? false : Boolean(u.canAdminModules)),
     allDelegacionesAccess: roleAllDelegaciones,
-    totpEnabled: Boolean(u.totpEnabled)
+    totpEnabled: Boolean(u.totpEnabled),
+    hasPassword: Boolean(u.password)
   };
 }
 
@@ -2071,6 +2072,9 @@ function setupApiRoutes(app: express.Express) {
     }
     const cleanUser = String(username).trim();
     const cleanPass = password !== undefined && password !== null ? String(password).trim() : '';
+    if (!cleanPass) {
+      return res.status(400).json({ error: 'Ingrese su usuario y contraseña.' });
+    }
     const actorIp = getClientIp(req);
     const attemptKey = `user:${cleanUser.toLowerCase()}`;
     const now = Date.now();
@@ -2099,10 +2103,9 @@ function setupApiRoutes(app: express.Express) {
     }
 
     const userRow = db.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)').get(cleanUser) as any;
-    const requiresPassword = Boolean(userRow && (userRow.rol === 'superusuario' || userRow.password));
-    const isCredentialValid = userRow
-      ? (requiresPassword ? verifyPassword(cleanPass, String(userRow.password || '')) : true)
-      : false;
+    const isCredentialValid = Boolean(
+      userRow && userRow.password && verifyPassword(cleanPass, String(userRow.password || ''))
+    );
 
     if (!userRow || !isCredentialValid) {
       const prevCount = attemptRow && now - attemptRow.updatedAt < LOGIN_LOCK_MS ? attemptRow.count : 0;
@@ -2142,8 +2145,8 @@ function setupApiRoutes(app: express.Express) {
       db.prepare('DELETE FROM login_attempts WHERE key = ?').run(attemptKey);
     } catch {}
 
-    // Upgrade legacy plaintext hash if somehow present on superusuario
-    if (userRow.rol === 'superusuario' && userRow.password && !String(userRow.password).startsWith('scrypt$')) {
+    // Upgrade legacy plaintext hash if somehow present
+    if (userRow.password && !String(userRow.password).startsWith('scrypt$')) {
       try {
         db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(cleanPass), userRow.id);
       } catch {}
@@ -2655,8 +2658,8 @@ function setupApiRoutes(app: express.Express) {
     const { userId, oldPassword, newPassword } = req.body || {};
     const targetUserId = userId ? Number(userId) : actor.id;
 
-    if (actor.rol !== 'superusuario') {
-      return res.status(403).json({ error: 'Solo las cuentas de Superusuario utilizan contraseña en el sistema.' });
+    if (targetUserId !== actor.id && actor.rol !== 'superusuario' && (actor.readOnly || !actor.canChangeUserPasswords)) {
+      return res.status(403).json({ error: 'No posee permisos para cambiar la contraseña de otros usuarios.' });
     }
 
     const strengthError = validatePasswordStrength(String(newPassword || ''));
@@ -2665,10 +2668,16 @@ function setupApiRoutes(app: express.Express) {
     }
 
     const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(targetUserId) as any;
-    if (!userRow || userRow.rol !== 'superusuario') {
-      return res.status(400).json({ error: 'Solo las cuentas de Superusuario tienen contraseña asignada.' });
+    if (!userRow) {
+      return res.status(404).json({ error: 'Usuario no encontrado.' });
     }
-    if (!verifyPassword(String(oldPassword || ''), String(userRow.password || ''))) {
+    if (userRow.rol === 'superusuario' && actor.rol !== 'superusuario') {
+      return res.status(403).json({ error: 'Solo el Superusuario puede modificar la contraseña de una cuenta Superusuario.' });
+    }
+    if (targetUserId !== actor.id && !canAccessDelegacion(actor, userRow.delegacionId)) {
+      return res.status(403).json({ error: 'No posee autorización sobre usuarios de otra delegación.' });
+    }
+    if (!userRow.password || !verifyPassword(String(oldPassword || ''), String(userRow.password || ''))) {
       return res.status(400).json({ error: 'La contraseña actual no es correcta.' });
     }
 
@@ -2726,14 +2735,12 @@ function setupApiRoutes(app: express.Express) {
     if (isSuper && actor.rol !== 'superusuario') {
       return res.status(403).json({ error: 'Solo el Superusuario puede crear cuentas de Superusuario.' });
     }
-    if (isSuper) {
-      if (!cleanPassword) {
-        return res.status(400).json({ error: 'Debe asignar una contraseña para cuentas de Superusuario.' });
-      }
-      const pwErr = validatePasswordStrength(cleanPassword);
-      if (pwErr) {
-        return res.status(400).json({ error: pwErr });
-      }
+    if (!cleanPassword) {
+      return res.status(400).json({ error: 'Debe asignar una contraseña inicial para el usuario.' });
+    }
+    const pwErr = validatePasswordStrength(cleanPassword);
+    if (pwErr) {
+      return res.status(400).json({ error: pwErr });
     }
 
     const isReadOnly = isSuper ? false : Boolean(u.readOnly);
@@ -2761,7 +2768,7 @@ function setupApiRoutes(app: express.Express) {
       const info = stmt.run(
         cleanUsername,
         cleanEmail,
-        isSuper ? hashPassword(cleanPassword) : '',
+        hashPassword(cleanPassword),
         cleanName,
         targetRol,
         targetDelId,
@@ -2805,18 +2812,16 @@ function setupApiRoutes(app: express.Express) {
     }
 
     const newPlainPass = u.password ? String(u.password).trim() : '';
-    let finalPasswordHash = isSuper ? existing.password : '';
-    if (isSuper) {
-      if (newPlainPass) {
-        if (id !== actor.id && actor.rol !== 'superusuario' && !actor.canChangeUserPasswords) {
-          return res.status(403).json({ error: 'No posee permiso para modificar la contraseña de otros usuarios.' });
-        }
-        const pwErr = validatePasswordStrength(newPlainPass);
-        if (pwErr) return res.status(400).json({ error: pwErr });
-        finalPasswordHash = hashPassword(newPlainPass);
-      } else if (!finalPasswordHash) {
-        return res.status(400).json({ error: 'Debe asignar una contraseña para cuentas de Superusuario.' });
+    let finalPasswordHash = existing.password || '';
+    if (newPlainPass) {
+      if (id !== actor.id && actor.rol !== 'superusuario' && !actor.canChangeUserPasswords) {
+        return res.status(403).json({ error: 'No posee permiso para modificar la contraseña de otros usuarios.' });
       }
+      const pwErr = validatePasswordStrength(newPlainPass);
+      if (pwErr) return res.status(400).json({ error: pwErr });
+      finalPasswordHash = hashPassword(newPlainPass);
+    } else if (!finalPasswordHash) {
+      return res.status(400).json({ error: 'Debe asignar una contraseña para el usuario.' });
     }
     const isReadOnly = isSuper ? false : Boolean(u.readOnly);
     const targetDelId = Number(u.delegacionId) || existing.delegacionId || 1;
@@ -2944,10 +2949,7 @@ function setupApiRoutes(app: express.Express) {
 
     const targetRow = db.prepare('SELECT id, username, nombreApellido, rol, delegacionId FROM users WHERE id = ?').get(id) as any;
     if (!targetRow) return res.status(404).json({ error: 'Usuario no encontrado.' });
-    if (targetRow.rol !== 'superusuario') {
-      return res.status(400).json({ error: 'Solo las cuentas de Superusuario utilizan contraseña en el sistema.' });
-    }
-    if (actor.rol !== 'superusuario') {
+    if (targetRow.rol === 'superusuario' && actor.rol !== 'superusuario') {
       return res.status(403).json({ error: 'Solo el Superusuario puede modificar la contraseña de una cuenta Superusuario.' });
     }
     if (!canAccessDelegacion(actor, targetRow.delegacionId)) {

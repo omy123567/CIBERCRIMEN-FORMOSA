@@ -120,24 +120,18 @@ export const TwoFactorSettingsModal: React.FC<TwoFactorSettingsModalProps> = ({
     }
   };
 
-  const isSuperuser = currentUser.rol === 'superusuario';
-
   const handleEnableSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if ((isSuperuser && !enablePassword) || !enableCode.trim()) {
-      setError(
-        isSuperuser
-          ? 'Ingrese su contraseña actual y el código de 6 dígitos de Google Authenticator.'
-          : 'Ingrese el código de 6 dígitos de Google Authenticator.'
-      );
+    if (!enablePassword || !enableCode.trim()) {
+      setError('Ingrese su contraseña actual y el código de 6 dígitos de Google Authenticator.');
       return;
     }
     setSubmitting(true);
     try {
       const res = await sgpManager.enableTwoFactor(
         currentUser.username,
-        isSuperuser ? enablePassword : '',
+        enablePassword,
         enableCode.trim(),
         trustOnEnable,
         enableDeviceLabel
@@ -214,19 +208,15 @@ export const TwoFactorSettingsModal: React.FC<TwoFactorSettingsModalProps> = ({
     e.preventDefault();
     setError(null);
     setFeedback(null);
-    if ((isSuperuser && !disablePassword) || !disableCode.trim()) {
-      setError(
-        isSuperuser
-          ? 'Ingrese su contraseña actual y un código de Google Authenticator o respaldo.'
-          : 'Ingrese un código de Google Authenticator o respaldo.'
-      );
+    if (!disablePassword || !disableCode.trim()) {
+      setError('Ingrese su contraseña actual y un código de Google Authenticator o respaldo.');
       return;
     }
     setSubmitting(true);
     try {
       await sgpManager.disableTwoFactor(
         currentUser.username,
-        isSuperuser ? disablePassword : '',
+        disablePassword,
         disableCode.trim()
       );
       setTotpEnabled(false);
@@ -410,26 +400,24 @@ export const TwoFactorSettingsModal: React.FC<TwoFactorSettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className={`grid grid-cols-1 ${isSuperuser ? 'sm:grid-cols-2' : ''} gap-3`}>
-                  {isSuperuser && (
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        2. Su contraseña actual
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        autoComplete="current-password"
-                        value={enablePassword}
-                        onChange={(e) => setEnablePassword(e.target.value)}
-                        placeholder="Contraseña actual"
-                        className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs"
-                      />
-                    </div>
-                  )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {isSuperuser ? '3. Código de 6 dígitos' : '2. Código de 6 dígitos'}
+                      2. Su contraseña actual
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      autoComplete="current-password"
+                      value={enablePassword}
+                      onChange={(e) => setEnablePassword(e.target.value)}
+                      placeholder="Contraseña actual"
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      3. Código de 6 dígitos
                     </label>
                     <input
                       type="text"
@@ -521,17 +509,15 @@ export const TwoFactorSettingsModal: React.FC<TwoFactorSettingsModalProps> = ({
                 <div className="text-xs font-bold text-red-700 dark:text-red-300">
                   Confirmar desactivación de Google Authenticator
                 </div>
-                <div className={`grid grid-cols-1 ${isSuperuser ? 'sm:grid-cols-2' : ''} gap-3`}>
-                  {isSuperuser && (
-                    <input
-                      type="password"
-                      required
-                      value={disablePassword}
-                      onChange={(e) => setDisablePassword(e.target.value)}
-                      placeholder="Contraseña actual"
-                      className="px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs"
-                    />
-                  )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="password"
+                    required
+                    value={disablePassword}
+                    onChange={(e) => setDisablePassword(e.target.value)}
+                    placeholder="Contraseña actual"
+                    className="px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs"
+                  />
                   <input
                     type="text"
                     required
