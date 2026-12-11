@@ -32,6 +32,28 @@ import {
   SgpPaperSize,
   SgpOrientation
 } from '../../utils/sgpPdfGenerator';
+import { TablePagination } from '../common/TablePagination';
+import { TableColumnManager, SortableHeader } from '../common/TableColumnManager';
+import {
+  TableColumnDef,
+  useTablePreferences,
+  parseDdmmyyyyTimestamp,
+  compareStringsNatural,
+  paginateList
+} from '../../hooks/useTablePreferences';
+
+const DENUNCIA_COLUMNS: TableColumnDef[] = [
+  { id: 'fecha', label: 'Fecha', sortable: true, defaultVisible: true },
+  { id: 'tipoDiligencia', label: 'Tipo de Diligencia', sortable: true, defaultVisible: true },
+  { id: 'nroActuacion', label: 'N° / Año / Letras', sortable: true, defaultVisible: true },
+  { id: 'delitos', label: 'Delitos', sortable: true, defaultVisible: true },
+  { id: 'caratula', label: 'Carátula', sortable: true, defaultVisible: true },
+  { id: 'juzgado', label: 'Juzgado', sortable: true, defaultVisible: true },
+  { id: 'denunciante', label: 'Denunciante', sortable: true, defaultVisible: true },
+  { id: 'denunciados', label: 'Denunciado(s)', sortable: true, defaultVisible: true },
+  { id: 'resumen', label: 'Resumen', sortable: true, defaultVisible: true },
+  { id: 'contenidoDenuncia', label: 'Contenido / Relato', sortable: false, defaultVisible: false }
+];
 
 interface DenunciasModuleProps {
   denuncias: DenunciaRegistro[];
@@ -77,6 +99,8 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
     paperSize: 'legal',
     orientation: 'landscape'
   });
+
+  const tablePrefs = useTablePreferences('denuncias', DENUNCIA_COLUMNS, 'fecha', false);
 
   const delegacionMap = useMemo(() => {
     const map = new Map<number, SisPolDelegacion>();
@@ -192,6 +216,54 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
       return haystack.includes(q);
     });
   }, [denuncias, tipoTab, searchTerm, delitoFilter, juzgadoFilter, anioFilter, ppiFilter, autoresFilter]);
+
+  const sortedList = useMemo(() => {
+    const dir = tablePrefs.sortAsc ? 1 : -1;
+    const field = tablePrefs.sortField;
+    return [...filteredList].sort((a, b) => {
+      switch (field) {
+        case 'fecha':
+          return (parseDdmmyyyyTimestamp(a.fecha) - parseDdmmyyyyTimestamp(b.fecha)) * dir;
+        case 'tipoDiligencia':
+          return compareStringsNatural(a.tipoDiligencia, b.tipoDiligencia) * dir;
+        case 'nroActuacion': {
+          const ya = Number(a.anio) || 0;
+          const yb = Number(b.anio) || 0;
+          if (ya !== yb) return (ya - yb) * dir;
+          return compareStringsNatural(a.nroActuacion, b.nroActuacion) * dir;
+        }
+        case 'delitos':
+          return compareStringsNatural((a.delitos || []).join(', '), (b.delitos || []).join(', ')) * dir;
+        case 'caratula':
+          return compareStringsNatural(a.caratula, b.caratula) * dir;
+        case 'juzgado':
+          return compareStringsNatural(a.juzgado, b.juzgado) * dir;
+        case 'denunciante': {
+          const da = `${a.denunciante?.apellido || ''} ${a.denunciante?.nombre || ''}`;
+          const dbName = `${b.denunciante?.apellido || ''} ${b.denunciante?.nombre || ''}`;
+          return compareStringsNatural(da, dbName) * dir;
+        }
+        case 'denunciados': {
+          const dsa = (a.denunciados || []).map((x) => (x.autoresDesconocidos ? 'Autores Desconocidos' : `${x.apellido} ${x.nombre}`)).join(', ');
+          const dsb = (b.denunciados || []).map((x) => (x.autoresDesconocidos ? 'Autores Desconocidos' : `${x.apellido} ${x.nombre}`)).join(', ');
+          return compareStringsNatural(dsa, dsb) * dir;
+        }
+        case 'resumen':
+          return compareStringsNatural(a.resumen, b.resumen) * dir;
+        default:
+          return 0;
+      }
+    });
+  }, [filteredList, tablePrefs.sortField, tablePrefs.sortAsc]);
+
+  React.useEffect(() => {
+    tablePrefs.setCurrentPage(1);
+  }, [tipoTab, searchTerm, delitoFilter, juzgadoFilter, anioFilter, ppiFilter, autoresFilter]);
+
+  const paginatedList = useMemo(
+    () => paginateList(sortedList, tablePrefs.currentPage, tablePrefs.pageSize),
+    [sortedList, tablePrefs.currentPage, tablePrefs.pageSize]
+  );
 
   // Analytics computed on current filteredList
   const analytics = useMemo(() => {
@@ -703,6 +775,18 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
               Filtros
             </button>
 
+            <TableColumnManager
+              orderedColumns={tablePrefs.orderedColumns}
+              hiddenColumns={tablePrefs.hiddenColumns}
+              onToggleVisibility={tablePrefs.toggleColumnVisibility}
+              onMoveColumn={tablePrefs.moveColumn}
+              onReorderColumns={tablePrefs.reorderColumns}
+              onReset={tablePrefs.resetPreferences}
+              sortField={tablePrefs.sortField}
+              sortAsc={tablePrefs.sortAsc}
+              onSortChange={tablePrefs.toggleSort}
+            />
+
             {hasActiveFilters && (
               <button
                 type="button"
@@ -817,157 +901,226 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
         </div>
       ) : (
         <div className="space-y-3">
-          {/* Desktop Responsive Table (no horizontal overflow) */}
+          {/* Desktop Responsive Table */}
           <div className="hidden md:block bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-            <table className="w-full table-fixed text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  <th className="py-3 px-3 w-[12%]">Fecha / Tipo</th>
-                  <th className="py-3 px-3 w-[15%]">N° / Año / Letras</th>
-                  <th className="py-3 px-3 w-[26%]">Delitos / Carátula / Juzgado</th>
-                  <th className="py-3 px-3 w-[17%]">Denunciante</th>
-                  <th className="py-3 px-3 w-[20%]">Denunciado(s)</th>
-                  <th className="py-3 px-3 w-[10%] text-right">Acciones</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                {filteredList.map((item) => {
-                  const isSumario = item.tipoDiligencia === 'Sumario de Prevención';
-                  const denuncianteName = [item.denunciante?.apellido, item.denunciante?.nombre].filter(Boolean).join(', ') || 'Sin datos';
-                  const delitos = isSumario && Array.isArray(item.delitos) ? item.delitos : [];
-                  return (
-                    <tr
-                      key={item.id}
-                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors align-top"
-                    >
-                      <td className="py-3 px-3">
-                        <div className="font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
-                          {item.fecha}
-                        </div>
-                        <span
-                          className={`mt-1 inline-block px-1.5 py-0.5 rounded text-[10px] font-bold tracking-tight ${
-                            isSumario
-                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
-                              : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
-                          }`}
-                        >
-                          {isSumario ? 'Sumario Prev.' : 'Expte. Jud.'}
-                        </span>
-                      </td>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {tablePrefs.visibleColumns.map((col) =>
+                      col.sortable !== false ? (
+                        <SortableHeader
+                          key={col.id}
+                          label={col.label}
+                          field={col.id}
+                          currentSortField={tablePrefs.sortField}
+                          sortAsc={tablePrefs.sortAsc}
+                          onSort={tablePrefs.toggleSort}
+                          className="py-3 px-3 whitespace-nowrap"
+                        />
+                      ) : (
+                        <th key={col.id} className="py-3 px-3 whitespace-nowrap">
+                          {col.label}
+                        </th>
+                      )
+                    )}
+                    <th className="py-3 px-3 text-right whitespace-nowrap">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {paginatedList.map((item) => {
+                    const isSumario = item.tipoDiligencia === 'Sumario de Prevención';
+                    const denuncianteName = [item.denunciante?.apellido, item.denunciante?.nombre].filter(Boolean).join(', ') || 'Sin datos';
+                    const delitos = isSumario && Array.isArray(item.delitos) ? item.delitos : [];
 
-                      <td className="py-3 px-3 break-words">
-                        <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
-                          N° {item.nroActuacion}/{item.anio}
-                        </div>
-                        {item.letras && (
-                          <div className="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400">
-                            {item.letras}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-3 break-words space-y-1">
-                        {delitos.length > 0 && (
-                          <div className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
-                            {delitos.join(' · ')}
-                          </div>
-                        )}
-                        {isSumario && item.caratula ? (
-                          <div className="font-semibold text-slate-900 dark:text-white line-clamp-2">
-                            {item.caratula}
-                          </div>
-                        ) : (
-                          <div className="text-[11px] italic text-slate-400 dark:text-slate-500">
-                            Sin carátula (Expte. Judicial)
-                          </div>
-                        )}
-                        <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                          {item.juzgado}
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-3 break-words">
-                        <div className="font-medium text-slate-900 dark:text-white">{denuncianteName}</div>
-                        {item.denunciante?.dni && (
-                          <div className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
-                            DNI {item.denunciante.dni}
-                          </div>
-                        )}
-                        {item.denunciante?.ocupacion && (
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                            {item.denunciante.ocupacion}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-3 space-y-1 break-words">
-                        {(item.denunciados || []).map((den, i) => (
-                          <div key={den.id || i} className="leading-snug">
-                            {den.autoresDesconocidos ? (
-                              <span className="font-medium text-slate-500 dark:text-slate-400">
-                                Autores Desconocidos
+                    const renderCell = (colId: string) => {
+                      switch (colId) {
+                        case 'fecha':
+                          return (
+                            <td key={colId} className="py-3 px-3 whitespace-nowrap font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
+                              {item.fecha || '-'}
+                            </td>
+                          );
+                        case 'tipoDiligencia':
+                          return (
+                            <td key={colId} className="py-3 px-3 whitespace-nowrap">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold tracking-tight ${
+                                  isSumario
+                                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                                    : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                                }`}
+                              >
+                                {item.tipoDiligencia}
                               </span>
-                            ) : (
-                              <span className="font-medium text-slate-900 dark:text-white">
-                                {[den.apellido, den.nombre].filter(Boolean).join(', ') || 'Sin nombre'}
-                                {den.dni ? ` · DNI ${den.dni}` : ''}
-                              </span>
-                            )}
-                            {den.esPersonalPolicial && (
-                              <div className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
-                                <ShieldAlert className="w-3 h-3 shrink-0" />
-                                PPI: {den.jerarquia} — {den.prestacionServicio}
+                            </td>
+                          );
+                        case 'nroActuacion':
+                          return (
+                            <td key={colId} className="py-3 px-3 whitespace-nowrap">
+                              <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                                N° {item.nroActuacion}/{item.anio}
                               </div>
+                              {item.letras && (
+                                <div className="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                                  {item.letras}
+                                </div>
+                              )}
+                            </td>
+                          );
+                        case 'delitos':
+                          return (
+                            <td key={colId} className="py-3 px-3 max-w-[200px]">
+                              {delitos.length > 0 ? (
+                                <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
+                                  {delitos.join(' · ')}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">-</span>
+                              )}
+                            </td>
+                          );
+                        case 'caratula':
+                          return (
+                            <td key={colId} className="py-3 px-3 max-w-[240px]">
+                              {isSumario && item.caratula ? (
+                                <div className="font-semibold text-slate-900 dark:text-white line-clamp-2" title={item.caratula}>
+                                  {item.caratula}
+                                </div>
+                              ) : (
+                                <span className="text-slate-400">-</span>
+                              )}
+                            </td>
+                          );
+                        case 'juzgado':
+                          return (
+                            <td key={colId} className="py-3 px-3 max-w-[200px] text-slate-700 dark:text-slate-300">
+                              <div className="line-clamp-2" title={item.juzgado}>{item.juzgado || '-'}</div>
+                            </td>
+                          );
+                        case 'denunciante':
+                          return (
+                            <td key={colId} className="py-3 px-3 max-w-[210px]">
+                              <div className="font-medium text-slate-900 dark:text-white">{denuncianteName}</div>
+                              {item.denunciante?.dni && (
+                                <div className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                                  DNI {item.denunciante.dni}
+                                </div>
+                              )}
+                              {(item.denunciante?.ocupacion || item.denunciante?.domicilio) && (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate" title={[item.denunciante.ocupacion, item.denunciante.domicilio].filter(Boolean).join(' · ')}>
+                                  {[item.denunciante.ocupacion, item.denunciante.domicilio].filter(Boolean).join(' · ')}
+                                </div>
+                              )}
+                            </td>
+                          );
+                        case 'denunciados':
+                          return (
+                            <td key={colId} className="py-3 px-3 space-y-1 max-w-[240px]">
+                              {(item.denunciados || []).map((den, i) => (
+                                <div key={den.id || i} className="leading-snug">
+                                  {den.autoresDesconocidos ? (
+                                    <span className="font-medium text-slate-500 dark:text-slate-400">
+                                      Autores Desconocidos
+                                    </span>
+                                  ) : (
+                                    <span className="font-medium text-slate-900 dark:text-white">
+                                      {[den.apellido, den.nombre].filter(Boolean).join(', ') || 'Sin nombre'}
+                                      {den.dni ? ` · DNI ${den.dni}` : ''}
+                                    </span>
+                                  )}
+                                  {den.esPersonalPolicial && (
+                                    <div className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                                      <ShieldAlert className="w-3 h-3 shrink-0" />
+                                      PPI: {den.jerarquia} — {den.prestacionServicio}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </td>
+                          );
+                        case 'resumen':
+                          return (
+                            <td key={colId} className="py-3 px-3 max-w-[240px]">
+                              <div className="text-slate-600 dark:text-slate-300 line-clamp-2" title={item.resumen}>
+                                {item.resumen || '-'}
+                              </div>
+                            </td>
+                          );
+                        case 'contenidoDenuncia':
+                          return (
+                            <td key={colId} className="py-3 px-3 max-w-[260px]">
+                              <div className="text-slate-600 dark:text-slate-400 line-clamp-2" title={item.contenidoDenuncia}>
+                                {item.contenidoDenuncia || '-'}
+                              </div>
+                            </td>
+                          );
+                        default:
+                          return <td key={colId} className="py-3 px-3">-</td>;
+                      }
+                    };
+
+                    return (
+                      <tr
+                        key={item.id}
+                        className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors align-top"
+                      >
+                        {tablePrefs.visibleColumns.map((col) => renderCell(col.id))}
+
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setDetailItem(item)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors"
+                              title="Ver detalle"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                            {perms.canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingItem(item);
+                                  setIsFormOpen(true);
+                                }}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors"
+                                title="Editar"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                            )}
+                            {perms.canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(item)}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
+                                title="Eliminar"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
                             )}
                           </div>
-                        ))}
-                      </td>
-
-                      <td className="py-3 px-3 text-right">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setDetailItem(item)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors"
-                            title="Ver detalle"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
-                          {perms.canEdit && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingItem(item);
-                                setIsFormOpen(true);
-                              }}
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors"
-                              title="Editar"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                          )}
-                          {perms.canDelete && (
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(item)}
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
-                              title="Eliminar"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <TablePagination
+              totalItems={sortedList.length}
+              currentPage={tablePrefs.currentPage}
+              pageSize={tablePrefs.pageSize}
+              onPageChange={tablePrefs.setCurrentPage}
+              onPageSizeChange={tablePrefs.setPageSize}
+              itemLabel="registros"
+            />
           </div>
 
           {/* Mobile Card View (no horizontal scrolling) */}
           <div className="grid grid-cols-1 gap-3 md:hidden">
-            {filteredList.map((item) => {
+            {paginatedList.map((item) => {
               const isSumario = item.tipoDiligencia === 'Sumario de Prevención';
               const denuncianteName = [item.denunciante?.apellido, item.denunciante?.nombre].filter(Boolean).join(', ') || 'Sin datos';
               const delitos = isSumario && Array.isArray(item.delitos) ? item.delitos : [];
@@ -1031,6 +1184,11 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
                       </div>
                     ))}
                   </div>
+                  {item.resumen && (
+                    <div className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                      <span className="font-semibold">Resumen:</span> {item.resumen}
+                    </div>
+                  )}
 
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
                     <button
@@ -1065,6 +1223,17 @@ export const DenunciasModule: React.FC<DenunciasModuleProps> = ({
                 </div>
               );
             })}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <TablePagination
+                totalItems={sortedList.length}
+                currentPage={tablePrefs.currentPage}
+                pageSize={tablePrefs.pageSize}
+                onPageChange={tablePrefs.setCurrentPage}
+                onPageSizeChange={tablePrefs.setPageSize}
+                itemLabel="registros"
+                compact
+              />
+            </div>
           </div>
         </div>
       )}

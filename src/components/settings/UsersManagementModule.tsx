@@ -27,12 +27,23 @@ import {
   RotateCcw,
   Download,
   CheckCircle2,
-  Smartphone
+  Smartphone,
+  RefreshCw,
+  Copy,
+  Sparkles
 } from 'lucide-react';
 import { SisPolUser, SisPolDelegacion, UserRole, CustomRoleDefinition } from '../../types/sgp';
 import { sgpManager, sanitizeClientUser } from '../../db/dexieDb';
 import { usePermissions } from '../../context/PermissionsContext';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { TablePagination } from '../common/TablePagination';
+import { TableColumnManager, SortableHeader } from '../common/TableColumnManager';
+import {
+  useTablePreferences,
+  TableColumnDef,
+  compareStringsNatural,
+  paginateList
+} from '../../hooks/useTablePreferences';
 
 const AVAILABLE_MODULES = [
   { id: 'dashboard', label: 'Dashboard Ejecutivo', category: 'General', superuserOnly: false },
@@ -66,6 +77,116 @@ const SYSTEM_ROLE_NAMES = [
   'superusuario'
 ];
 
+const USER_COLUMNS: TableColumnDef[] = [
+  { id: 'nombreApellido', label: 'Funcionario / Nombre', sortable: true },
+  { id: 'username', label: 'Usuario / Correo', sortable: true },
+  { id: 'rol', label: 'Rol Policial', sortable: true },
+  { id: 'delegacion', label: 'Delegación Asignada', sortable: true },
+  { id: 'permisos', label: 'Permisos de Acción', sortable: false },
+  { id: 'adminModulos', label: 'Admin Módulos', sortable: true },
+  { id: 'otrasDelegaciones', label: 'Delegaciones Habilitadas', sortable: true }
+];
+
+function extractCleanTokens(input: string): string[] {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function generateUsernameFromFullName(
+  fullName: string,
+  existingUsers: SisPolUser[],
+  excludeUserId?: number
+): string {
+  const trimmed = fullName.trim();
+  if (!trimmed) return '';
+
+  let base = '';
+  if (trimmed.includes(',')) {
+    const [surnameRaw, nameRaw = ''] = trimmed.split(',');
+    const surnameTokens = extractCleanTokens(surnameRaw);
+    const nameTokens = extractCleanTokens(nameRaw);
+    const surname = surnameTokens[0] || '';
+    const firstInitial = nameTokens[0]?.charAt(0) || '';
+    if (firstInitial && surname) {
+      base = `${firstInitial}.${surname}`;
+    } else if (surnameTokens.length >= 2) {
+      base = `${surnameTokens[0]}.${surnameTokens[1]}`;
+    } else {
+      base = surname || nameTokens.join('.');
+    }
+  } else {
+    const tokens = extractCleanTokens(trimmed);
+    if (tokens.length >= 2) {
+      const firstInitial = tokens[0].charAt(0);
+      const lastSurname = tokens[tokens.length - 1];
+      base = `${firstInitial}.${lastSurname}`;
+    } else if (tokens.length === 1) {
+      base = tokens[0];
+    }
+  }
+
+  base = base.replace(/[^a-z0-9.]/g, '').replace(/^\.+|\.+$/g, '');
+  if (!base) return '';
+
+  const taken = new Set(
+    existingUsers
+      .filter((u) => (excludeUserId !== undefined ? u.id !== excludeUserId : true))
+      .map((u) => (u.username || '').trim().toLowerCase())
+  );
+
+  if (!taken.has(base)) return base;
+  let counter = 2;
+  while (taken.has(`${base}${counter}`)) {
+    counter += 1;
+  }
+  return `${base}${counter}`;
+}
+
+function generateSecurePassword(length = 10): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const all = upper + lower + digits;
+
+  const getRandomInt = (max: number): number => {
+    const arr = new Uint32Array(1);
+    const limit = Math.floor(0xffffffff / max) * max;
+    let value = 0;
+    do {
+      window.crypto.getRandomValues(arr);
+      value = arr[0];
+    } while (value >= limit);
+    return value % max;
+  };
+
+  const chars: string[] = [
+    upper[getRandomInt(upper.length)],
+    upper[getRandomInt(upper.length)],
+    lower[getRandomInt(lower.length)],
+    lower[getRandomInt(lower.length)],
+    digits[getRandomInt(digits.length)],
+    digits[getRandomInt(digits.length)]
+  ];
+
+  while (chars.length < length) {
+    chars.push(all[getRandomInt(all.length)]);
+  }
+
+  // Fisher-Yates shuffle using CSPRNG
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = getRandomInt(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+
+  return chars.join('');
+}
+
 interface UsersManagementModuleProps {
   currentUser: SisPolUser;
   delegaciones: SisPolDelegacion[];
@@ -90,8 +211,10 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
   const [nombreApellido, setNombreApellido] = useState('');
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
+  const [usernameManuallyEdited, setUsernameManuallyEdited] = useState(false);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [copiedCreds, setCopiedCreds] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<{ success: boolean; message: string } | null>(null);
   const [deleteUserConfirm, setDeleteUserConfirm] = useState<{ id: number; username: string } | null>(null);
   const [deleteRoleConfirm, setDeleteRoleConfirm] = useState<CustomRoleDefinition | null>(null);
@@ -222,6 +345,13 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     setFilterUserCanAdminModules('TODOS');
   };
 
+  const userTablePrefs = useTablePreferences('usuarios', USER_COLUMNS, 'nombreApellido', true);
+
+  useEffect(() => {
+    userTablePrefs.setCurrentPage(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchUser, filterUserRole, filterUserDelegacion, filterUserCanDelete, filterUserCanAdminModules]);
+
   const filteredUsers = useMemo(() => {
     return users.filter(u => {
       if (searchUser.trim()) {
@@ -234,7 +364,13 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
         if (!matchName && !matchUsername && !matchEmail && !matchDel) return false;
       }
       if (filterUserRole !== 'TODOS' && u.rol !== filterUserRole) return false;
-      if (filterUserDelegacion !== 'TODAS' && String(u.delegacionId) !== filterUserDelegacion) return false;
+      if (
+        filterUserDelegacion !== 'TODAS' &&
+        String(u.delegacionId) !== filterUserDelegacion &&
+        !u.allowedDelegacionIds?.map(String).includes(filterUserDelegacion)
+      ) {
+        return false;
+      }
       if (filterUserCanDelete === 'SI' && !u.canDelete && u.rol !== 'superusuario') return false;
       if (filterUserCanDelete === 'NO' && (u.canDelete || u.rol === 'superusuario')) return false;
       const userHasAdminMods = u.rol === 'superusuario' || Boolean(u.canAdminModules);
@@ -243,6 +379,39 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       return true;
     });
   }, [users, searchUser, filterUserRole, filterUserDelegacion, filterUserCanDelete, filterUserCanAdminModules, delegaciones]);
+
+  const sortedUsers = useMemo(() => {
+    const dir = userTablePrefs.sortAsc ? 1 : -1;
+    const getDelName = (id: number) => delegaciones.find(d => d.id === id)?.nombre || '';
+    return [...filteredUsers].sort((a, b) => {
+      switch (userTablePrefs.sortField) {
+        case 'username':
+          return compareStringsNatural(a.username, b.username) * dir;
+        case 'rol':
+          return compareStringsNatural(a.rol, b.rol) * dir;
+        case 'delegacion':
+          return compareStringsNatural(getDelName(a.delegacionId), getDelName(b.delegacionId)) * dir;
+        case 'adminModulos': {
+          const va = a.rol === 'superusuario' || (!a.readOnly && Boolean(a.canAdminModules)) ? 1 : 0;
+          const vb = b.rol === 'superusuario' || (!b.readOnly && Boolean(b.canAdminModules)) ? 1 : 0;
+          return (va - vb) * dir;
+        }
+        case 'otrasDelegaciones': {
+          const va = a.rol === 'superusuario' ? 9999 : (a.allowedDelegacionIds?.length || 1);
+          const vb = b.rol === 'superusuario' ? 9999 : (b.allowedDelegacionIds?.length || 1);
+          return (va - vb) * dir;
+        }
+        case 'nombreApellido':
+        default:
+          return compareStringsNatural(a.nombreApellido, b.nombreApellido) * dir;
+      }
+    });
+  }, [filteredUsers, userTablePrefs.sortField, userTablePrefs.sortAsc, delegaciones]);
+
+  const paginatedUsers = useMemo(
+    () => paginateList(sortedUsers, userTablePrefs.currentPage, userTablePrefs.pageSize),
+    [sortedUsers, userTablePrefs.currentPage, userTablePrefs.pageSize]
+  );
 
   const activeRoleFiltersCount = useMemo(() => {
     let count = 0;
@@ -307,7 +476,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       if (foundRole.allDelegacionesAccess) {
         setAllowedDelegacionIds(delegaciones.map(d => d.id!));
       } else {
-        setAllowedDelegacionIds([delegacionId]);
+        setAllowedDelegacionIds(prev => (prev.length > 1 ? Array.from(new Set([...prev, delegacionId])) : [delegacionId]));
       }
       return;
     }
@@ -334,7 +503,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanChangeUserPasswords(false);
       setCanManageUser2FA(false);
       setAllowedModules(AVAILABLE_MODULES.filter(m => !m.superuserOnly && m.id !== 'modulos').map(m => m.id));
-      setAllowedDelegacionIds([delegacionId]);
+      setAllowedDelegacionIds(prev => (prev.length > 1 ? Array.from(new Set([...prev, delegacionId])) : [delegacionId]));
       setCanAdminModules(true);
     } else if (newRoleName === 'Solo Lectura') {
       setReadOnly(true);
@@ -346,7 +515,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanChangeUserPasswords(false);
       setCanManageUser2FA(false);
       setAllowedModules(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
-      setAllowedDelegacionIds([delegacionId]);
+      setAllowedDelegacionIds(prev => (prev.length > 1 ? Array.from(new Set([...prev, delegacionId])) : [delegacionId]));
       setCanAdminModules(false);
     } else if (newRoleName === 'Cargador de Datos') {
       setReadOnly(false);
@@ -358,7 +527,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanChangeUserPasswords(false);
       setCanManageUser2FA(false);
       setAllowedModules(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
-      setAllowedDelegacionIds([delegacionId]);
+      setAllowedDelegacionIds(prev => (prev.length > 1 ? Array.from(new Set([...prev, delegacionId])) : [delegacionId]));
       setCanAdminModules(false);
     } else if (newRoleName === 'Auditor') {
       setReadOnly(true);
@@ -382,7 +551,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanChangeUserPasswords(false);
       setCanManageUser2FA(false);
       setAllowedModules(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
-      setAllowedDelegacionIds([delegacionId]);
+      setAllowedDelegacionIds(prev => (prev.length > 1 ? Array.from(new Set([...prev, delegacionId])) : [delegacionId]));
       setCanAdminModules(false);
     } else {
       setReadOnly(false);
@@ -394,7 +563,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
       setCanChangeUserPasswords(false);
       setCanManageUser2FA(false);
       setAllowedModules(['dashboard', 'expedientes', 'denuncias', 'numerario', 'ppi', 'personas', 'personal', 'licencias', 'moviles', 'recargos', 'charlas']);
-      setAllowedDelegacionIds([delegacionId]);
+      setAllowedDelegacionIds(prev => (prev.length > 1 ? Array.from(new Set([...prev, delegacionId])) : [delegacionId]));
       setCanAdminModules(false);
     }
   };
@@ -406,8 +575,10 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     setNombreApellido('');
     setEmail('');
     setUsername('');
-    setPassword('');
-    setShowPassword(false);
+    setUsernameManuallyEdited(false);
+    setPassword(generateSecurePassword(10));
+    setShowPassword(true);
+    setCopiedCreds(false);
     setRol('Operador');
     const initialDel = currentUser.delegacionId || delegaciones[0]?.id || 1;
     setDelegacionId(initialDel);
@@ -446,8 +617,10 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
     setNombreApellido(u.nombreApellido);
     setEmail(u.email);
     setUsername(u.username);
+    setUsernameManuallyEdited(true);
     setPassword('');
     setShowPassword(false);
+    setCopiedCreds(false);
     setRol(u.rol);
     setDelegacionId(u.delegacionId);
     setReadOnly(isRo);
@@ -868,8 +1041,21 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                 )}
               </div>
 
-              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Mostrando <strong className="text-slate-900 dark:text-white">{filteredUsers.length}</strong> de <strong className="text-slate-900 dark:text-white">{users.length}</strong> usuarios
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                  Mostrando <strong className="text-slate-900 dark:text-white">{filteredUsers.length}</strong> de <strong className="text-slate-900 dark:text-white">{users.length}</strong> usuarios
+                </div>
+                <TableColumnManager
+                  orderedColumns={userTablePrefs.orderedColumns}
+                  hiddenColumns={userTablePrefs.hiddenColumns}
+                  onToggleVisibility={userTablePrefs.toggleColumnVisibility}
+                  onMoveColumn={userTablePrefs.moveColumn}
+                  onReorderColumns={userTablePrefs.reorderColumns}
+                  onReset={userTablePrefs.resetPreferences}
+                  sortField={userTablePrefs.sortField}
+                  sortAsc={userTablePrefs.sortAsc}
+                  onSortChange={userTablePrefs.toggleSort}
+                />
               </div>
             </div>
 
@@ -949,19 +1135,30 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
               <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
                 <thead className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="p-3.5">Funcionario / Nombre</th>
-                    <th className="p-3.5">Usuario / Correo</th>
-                    <th className="p-3.5">Rol Policial</th>
-                    <th className="p-3.5">Delegación Asignada</th>
-                    <th className="p-3.5">Permisos de Acción</th>
-                    <th className="p-3.5 text-center">Admin Módulos</th>
-                    <th className="p-3.5">Otras Delegaciones</th>
+                    {userTablePrefs.visibleColumns.map((col) =>
+                      col.sortable !== false ? (
+                        <SortableHeader
+                          key={col.id}
+                          label={col.label}
+                          field={col.id}
+                          currentSortField={userTablePrefs.sortField}
+                          sortAsc={userTablePrefs.sortAsc}
+                          onSort={userTablePrefs.toggleSort}
+                          className={`p-3.5 ${col.id === 'adminModulos' ? 'text-center' : ''}`}
+                        />
+                      ) : (
+                        <th key={col.id} className="p-3.5">
+                          {col.label}
+                        </th>
+                      )
+                    )}
                     <th className="p-3.5 text-right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredUsers.map((u) => {
+                  {paginatedUsers.map((u) => {
                     const userDel = delegaciones.find(d => d.id === u.delegacionId);
+                    const allowedDelsList = delegaciones.filter(d => d.id && u.allowedDelegacionIds?.includes(d.id));
                     const hasCrossDelegation = u.rol === 'superusuario' || (u.allowedDelegacionIds && u.allowedDelegacionIds.length > 1);
                     const isSuper = u.rol === 'superusuario';
                     const isRo = !isSuper && Boolean(u.readOnly);
@@ -973,124 +1170,160 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                     const uCanManage2FA = isSuper || (!isRo && Boolean(u.canManageUser2FA));
                     const actorCanTarget = isSuper ? perms.isSuperuser : true;
 
+                    const renderUserCell = (colId: string) => {
+                      switch (colId) {
+                        case 'nombreApellido':
+                          return (
+                            <td key={colId} className="p-3.5 font-bold text-slate-900 dark:text-white">
+                              <div className="flex items-center gap-2">
+                                <div className="w-7 h-7 rounded-full bg-blue-100 dark:bg-blue-950 flex items-center justify-center font-bold text-blue-600 dark:text-blue-400 text-xs shrink-0">
+                                  {u.nombreApellido.charAt(0)}
+                                </div>
+                                <div>
+                                  <div>{u.nombreApellido}</div>
+                                  {u.username === currentUser.username && (
+                                    <span className="text-[10px] text-blue-500 font-semibold">(Sesión Actual)</span>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                          );
+                        case 'username':
+                          return (
+                            <td key={colId} className="p-3.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-200">{u.username}</span>
+                                {u.hasPassword === false && (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                                    Sin clave
+                                  </span>
+                                )}
+                                {u.totpEnabled && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                                    <Smartphone className="w-2.5 h-2.5" />
+                                    <span>2FA</span>
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-400 break-all">{u.email}</div>
+                            </td>
+                          );
+                        case 'rol':
+                          return (
+                            <td key={colId} className="p-3.5">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                                  u.rol === 'superusuario'
+                                    ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-800'
+                                    : u.rol === 'Administrador'
+                                    ? 'bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-400 border border-blue-300 dark:border-blue-800'
+                                    : isRo
+                                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700'
+                                    : 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800'
+                                }`}
+                              >
+                                <Shield className="w-3 h-3" />
+                                <span>{u.rol}</span>
+                              </span>
+                            </td>
+                          );
+                        case 'delegacion':
+                          return (
+                            <td key={colId} className="p-3.5">
+                              <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                                <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <span>{userDel?.ciudad || 'Delegación'} ({userDel?.codigo})</span>
+                              </div>
+                              <span className="text-[10px] text-slate-400">{userDel?.nombre}</span>
+                            </td>
+                          );
+                        case 'permisos':
+                          return (
+                            <td key={colId} className="p-3.5">
+                              {isRo ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                  <Eye className="w-3 h-3" />
+                                  <span>Solo Lectura</span>
+                                </span>
+                              ) : (
+                                <div className="flex flex-wrap gap-1 max-w-[210px]">
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${uCanCreate ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 line-through'}`}>
+                                    Carga
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${uCanEdit ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 line-through'}`}>
+                                    Edic.
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${uCanDelete ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 line-through'}`}>
+                                    Elim.
+                                  </span>
+                                  {uCanReset && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
+                                      Reset
+                                    </span>
+                                  )}
+                                  {uCanChangePw && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
+                                      Claves
+                                    </span>
+                                  )}
+                                  {uCanManage2FA && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300">
+                                      2FA
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                          );
+                        case 'adminModulos':
+                          return (
+                            <td key={colId} className="p-3.5 text-center">
+                              {u.rol === 'superusuario' || (!isRo && u.canAdminModules) ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                                  <FolderTree className="w-3 h-3 text-amber-500" />
+                                  <span>Habilitado</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-400">
+                                  <X className="w-3 h-3" />
+                                  <span>Sin Acceso</span>
+                                </span>
+                              )}
+                            </td>
+                          );
+                        case 'otrasDelegaciones':
+                          return (
+                            <td key={colId} className="p-3.5">
+                              {u.rol === 'superusuario' ? (
+                                <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                                  Acceso Global Total (Todas)
+                                </span>
+                              ) : hasCrossDelegation ? (
+                                <div className="space-y-0.5">
+                                  <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 block tabular-nums">
+                                    {u.allowedDelegacionIds?.length} Delegaciones habilitadas
+                                  </span>
+                                  {allowedDelsList.length > 0 && (
+                                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block max-w-[200px] truncate" title={allowedDelsList.map(d => d.nombre).join(', ')}>
+                                      {allowedDelsList.map(d => d.codigo || d.ciudad).join(' · ')}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">
+                                  Solo su delegación principal
+                                </span>
+                              )}
+                            </td>
+                          );
+                        default:
+                          return <td key={colId} className="p-3.5">-</td>;
+                      }
+                    };
+
                     return (
                       <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                        <td className="p-3.5 font-bold text-slate-900 dark:text-white">
-                          <div className="flex items-center gap-2">
-                            <div className="w-7 h-7 rounded-full bg-blue-100 dark:bg-blue-950 flex items-center justify-center font-bold text-blue-600 dark:text-blue-400 text-xs shrink-0">
-                              {u.nombreApellido.charAt(0)}
-                            </div>
-                            <div>
-                              <div>{u.nombreApellido}</div>
-                              {u.username === currentUser.username && (
-                                <span className="text-[10px] text-blue-500 font-semibold">(Sesión Actual)</span>
-                              )}
-                            </div>
-                          </div>
-                        </td>
-                        <td className="p-3.5">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-200">{u.username}</span>
-                            {u.hasPassword === false && (
-                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-                                Sin clave
-                              </span>
-                            )}
-                            {u.totpEnabled && (
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                                <Smartphone className="w-2.5 h-2.5" />
-                                <span>2FA</span>
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-slate-400 break-all">{u.email}</div>
-                        </td>
-                        <td className="p-3.5">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                              u.rol === 'superusuario'
-                                ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-800'
-                                : u.rol === 'Administrador'
-                                ? 'bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-400 border border-blue-300 dark:border-blue-800'
-                                : isRo
-                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700'
-                                : 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800'
-                            }`}
-                          >
-                            <Shield className="w-3 h-3" />
-                            <span>{u.rol}</span>
-                          </span>
-                        </td>
-                        <td className="p-3.5">
-                          <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
-                            <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            <span>{userDel?.ciudad || 'Delegación'} ({userDel?.codigo})</span>
-                          </div>
-                          <span className="text-[10px] text-slate-400">{userDel?.nombre}</span>
-                        </td>
-                        <td className="p-3.5">
-                          {isRo ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                              <Eye className="w-3 h-3" />
-                              <span>Solo Lectura</span>
-                            </span>
-                          ) : (
-                            <div className="flex flex-wrap gap-1 max-w-[210px]">
-                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${uCanCreate ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 line-through'}`}>
-                                Carga
-                              </span>
-                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${uCanEdit ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 line-through'}`}>
-                                Edic.
-                              </span>
-                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${uCanDelete ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 line-through'}`}>
-                                Elim.
-                              </span>
-                              {uCanReset && (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
-                                  Reset
-                                </span>
-                              )}
-                              {uCanChangePw && (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
-                                  Claves
-                                </span>
-                              )}
-                              {uCanManage2FA && (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300">
-                                  2FA
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                        <td className="p-3.5 text-center">
-                          {u.rol === 'superusuario' || (!isRo && u.canAdminModules) ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-                              <FolderTree className="w-3 h-3 text-amber-500" />
-                              <span>Habilitado</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-400">
-                              <X className="w-3 h-3" />
-                              <span>Sin Acceso</span>
-                            </span>
-                          )}
-                        </td>
-                        <td className="p-3.5">
-                          {u.rol === 'superusuario' ? (
-                            <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
-                              Acceso Global Total (Todas)
-                            </span>
-                          ) : hasCrossDelegation ? (
-                            <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400">
-                              {u.allowedDelegacionIds?.length} Delegaciones permitidas
-                            </span>
-                          ) : (
-                            <span className="text-[11px] text-slate-400">
-                              Solo su propia delegación
-                            </span>
-                          )}
-                        </td>
+                        {userTablePrefs.visibleColumns.map((col) => renderUserCell(col.id))}
                         <td className="p-3.5 text-right space-x-1 whitespace-nowrap">
                           {actorCanTarget && (perms.isSuperuser || perms.canChangeUserPasswords) && u.id && (
                             <button
@@ -1176,12 +1409,21 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
               </table>
             </div>
 
-            {filteredUsers.length === 0 && (
+            {filteredUsers.length === 0 ? (
               <div className="py-12 text-center text-slate-400">
                 <Users className="w-10 h-10 mx-auto mb-2 opacity-40" />
                 <p className="text-sm font-semibold">No se encontraron funcionarios con los filtros aplicados</p>
                 <p className="text-xs text-slate-500 mt-1">Prueba ajustar o limpiar los criterios de búsqueda</p>
               </div>
+            ) : (
+              <TablePagination
+                totalItems={sortedUsers.length}
+                currentPage={userTablePrefs.currentPage}
+                pageSize={userTablePrefs.pageSize}
+                onPageChange={userTablePrefs.setCurrentPage}
+                onPageSizeChange={userTablePrefs.setPageSize}
+                itemLabel="usuarios"
+              />
             )}
           </div>
         </div>
@@ -1555,8 +1797,14 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                     type="text"
                     required
                     value={nombreApellido}
-                    onChange={(e) => setNombreApellido(e.target.value)}
-                    placeholder="ej. Gómez, Roberto Manuel"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNombreApellido(val);
+                      if (!editingUser && !usernameManuallyEdited) {
+                        setUsername(generateUsernameFromFullName(val, users));
+                      }
+                    }}
+                    placeholder="ej. Gómez, Roberto Manuel o Roberto Gómez"
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -1576,23 +1824,87 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Usuario del Sistema *
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                      Usuario del Sistema *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const suggested = generateUsernameFromFullName(nombreApellido, users, editingUser?.id);
+                        if (suggested) {
+                          setUsername(suggested);
+                          setUsernameManuallyEdited(false);
+                        }
+                      }}
+                      disabled={!nombreApellido.trim()}
+                      className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-40 disabled:no-underline"
+                      title="Generar usuario automáticamente desde Apellido y Nombre"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>Autogenerar</span>
+                    </button>
+                  </div>
                   <input
                     type="text"
                     required
                     value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="ej. r.gomez o operador.lb"
+                    onChange={(e) => {
+                      setUsername(e.target.value);
+                      setUsernameManuallyEdited(true);
+                    }}
+                    placeholder="ej. r.gomez (se genera al escribir nombre)"
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500 font-mono"
                   />
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">
+                    {!editingUser && !usernameManuallyEdited
+                      ? 'Se completa automáticamente a partir del Apellido y Nombre.'
+                      : 'Puede editarlo manualmente o pulsar Autogenerar.'}
+                  </span>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {editingUser && editingUser.hasPassword !== false ? 'Nueva Contraseña (opcional)' : 'Contraseña *'}
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                      {editingUser && editingUser.hasPassword !== false ? 'Nueva Contraseña (opcional)' : 'Contraseña *'}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPassword(generateSecurePassword(10));
+                          setShowPassword(true);
+                          setCopiedCreds(false);
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
+                        title="Generar contraseña segura aleatoria"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Generar</span>
+                      </button>
+                      {(username.trim() || password.trim()) && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(
+                                `Usuario: ${username.trim()}\nContraseña: ${password.trim()}`
+                              );
+                              setCopiedCreds(true);
+                              setTimeout(() => setCopiedCreds(false), 2000);
+                            } catch {
+                              // ignore clipboard errors
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400"
+                          title="Copiar usuario y contraseña"
+                        >
+                          {copiedCreds ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedCreds ? 'Copiado' : 'Copiar'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <div className="relative">
                     <input
                       type={showPassword ? 'text' : 'password'}
@@ -1617,7 +1929,7 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                   </span>
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                     Rol en el Sistema *
                   </label>
@@ -1652,21 +1964,104 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                   </select>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Delegación a la que Corresponde *
-                  </label>
-                  <select
-                    value={delegacionId}
-                    onChange={(e) => setDelegacionId(parseInt(e.target.value, 10))}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white font-semibold"
-                  >
-                    {delegaciones.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.nombre} ({d.ciudad})
-                      </option>
-                    ))}
-                  </select>
+                {/* Selección de Delegación Principal y Múltiples Delegaciones */}
+                <div className="sm:col-span-2 p-3.5 bg-blue-50/40 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-900/60 rounded-2xl space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <Building2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <span>Delegación Principal y Delegaciones Habilitadas *</span>
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                        Seleccione la delegación principal y marque una o varias delegaciones a las que tendrá acceso este usuario.
+                      </span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-lg bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold tabular-nums">
+                      {rol === 'superusuario'
+                        ? delegaciones.length
+                        : Array.from(new Set([...allowedDelegacionIds, delegacionId])).length}{' '}
+                      de {delegaciones.length} seleccionadas
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                    <div className="flex-1">
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Delegación Principal *
+                      </label>
+                      <select
+                        value={delegacionId}
+                        onChange={(e) => {
+                          const nextId = parseInt(e.target.value, 10);
+                          setDelegacionId(nextId);
+                          setAllowedDelegacionIds(prev => (prev.includes(nextId) ? prev : [...prev, nextId]));
+                        }}
+                        className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white font-semibold"
+                      >
+                        {delegaciones.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.nombre} ({d.ciudad})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {rol !== 'superusuario' && delegaciones.length > 1 && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setAllowedDelegacionIds(delegaciones.map(d => d.id!).filter(Boolean))}
+                          className="px-2.5 py-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-800 text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors"
+                        >
+                          Seleccionar todas
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAllowedDelegacionIds([delegacionId])}
+                          className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                        >
+                          Solo principal
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+                    {delegaciones.map((d) => {
+                      const isMain = d.id === delegacionId;
+                      const isAllowed = rol === 'superusuario' || isMain || allowedDelegacionIds.includes(d.id!);
+                      return (
+                        <label
+                          key={d.id}
+                          className={`flex items-center justify-between gap-2 p-2 rounded-xl border text-xs transition-colors ${
+                            isMain
+                              ? 'bg-blue-100/70 dark:bg-blue-950/60 border-blue-300 dark:border-blue-700 font-bold text-blue-800 dark:text-blue-200 cursor-default'
+                              : isAllowed
+                              ? 'bg-white dark:bg-slate-800 border-blue-300 dark:border-blue-800 text-slate-900 dark:text-white font-semibold cursor-pointer'
+                              : 'bg-white/70 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={isAllowed}
+                              disabled={isMain || rol === 'superusuario'}
+                              onChange={() => d.id && handleToggleDelegacionAccess(d.id)}
+                              className="rounded border-slate-300 text-blue-600 shrink-0"
+                            />
+                            <span className="truncate">{d.nombre}</span>
+                          </div>
+                          {isMain ? (
+                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-blue-600 text-white uppercase shrink-0">
+                              Principal
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-400 shrink-0">{d.ciudad}</span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -1862,39 +2257,6 @@ export const UsersManagementModule: React.FC<UsersManagementModuleProps> = ({
                     />
                     <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-600"></div>
                   </label>
-                </div>
-
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
-                  <span className="text-xs font-bold text-slate-900 dark:text-white block mb-1">
-                    Visualización de Otras Delegaciones:
-                  </span>
-                  <span className="text-[11px] text-slate-500 block mb-2">
-                    Especifique qué otras delegaciones puede visualizar este usuario además de la suya propia:
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                    {delegaciones.map((d) => {
-                      const isMain = d.id === delegacionId;
-                      const isAllowed = isMain || allowedDelegacionIds.includes(d.id!);
-                      return (
-                        <label
-                          key={d.id}
-                          className={`flex items-center gap-2 p-2 rounded-lg text-xs cursor-pointer ${
-                            isMain ? 'bg-blue-50 dark:bg-blue-950/40 font-bold text-blue-700 dark:text-blue-300' : 'hover:bg-slate-100 dark:hover:bg-slate-700'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isAllowed}
-                            disabled={isMain || rol === 'superusuario'}
-                            onChange={() => d.id && handleToggleDelegacionAccess(d.id)}
-                            className="rounded border-slate-300 text-blue-600"
-                          />
-                          <span>{d.nombre}</span>
-                          {isMain && <span className="text-[9px] text-blue-500 uppercase">(Principal)</span>}
-                        </label>
-                      );
-                    })}
-                  </div>
                 </div>
               </div>
 

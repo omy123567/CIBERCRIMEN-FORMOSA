@@ -15,6 +15,23 @@ import {
 import { saveAs } from 'file-saver';
 import { AuditCategory, AuditLogEntry, SisPolUser, SisPolDelegacion } from '../../types/sgp';
 import { apiFetch } from '../../db/dexieDb';
+import { TablePagination } from '../common/TablePagination';
+import { TableColumnManager, SortableHeader } from '../common/TableColumnManager';
+import {
+  useTablePreferences,
+  TableColumnDef,
+  compareStringsNatural,
+  paginateList
+} from '../../hooks/useTablePreferences';
+
+const AUDIT_COLUMNS: TableColumnDef[] = [
+  { id: 'fechaHora', label: 'Fecha y Hora', sortable: true },
+  { id: 'categoria', label: 'Categoría', sortable: true },
+  { id: 'operacion', label: 'Operación / Módulo', sortable: true },
+  { id: 'descripcion', label: 'Detalle de la Acción', sortable: true },
+  { id: 'usuario', label: 'Usuario / Rol', sortable: true },
+  { id: 'delegacionIp', label: 'Delegación / IP', sortable: true, defaultVisible: false }
+];
 
 interface AuditoriaModuleProps {
   currentUser: SisPolUser;
@@ -100,6 +117,38 @@ export const AuditoriaModule: React.FC<AuditoriaModuleProps> = ({
 
   // Detail modal
   const [selectedEntry, setSelectedEntry] = useState<AuditLogEntry | null>(null);
+  const tablePrefs = useTablePreferences('auditoria', AUDIT_COLUMNS, 'fechaHora', false);
+
+  useEffect(() => {
+    tablePrefs.setCurrentPage(1);
+  }, [fechaDesde, fechaHasta, categoria, modulo, usuario, searchTerm, orderDir]);
+
+  const sortedLogs = useMemo(() => {
+    const dir = tablePrefs.sortAsc ? 1 : -1;
+    return [...logs].sort((a, b) => {
+      switch (tablePrefs.sortField) {
+        case 'fechaHora':
+          return compareStringsNatural(a.timestamp || `${a.fechaDia} ${a.hora}`, b.timestamp || `${b.fechaDia} ${b.hora}`) * dir;
+        case 'categoria':
+          return compareStringsNatural(a.categoria, b.categoria) * dir;
+        case 'operacion':
+          return compareStringsNatural(`${a.operacion} ${a.modulo}`, `${b.operacion} ${b.modulo}`) * dir;
+        case 'descripcion':
+          return compareStringsNatural(a.descripcion, b.descripcion) * dir;
+        case 'usuario':
+          return compareStringsNatural(a.usuario, b.usuario) * dir;
+        case 'delegacionIp':
+          return compareStringsNatural(String(a.delegacionId || ''), String(b.delegacionId || '')) * dir;
+        default:
+          return 0;
+      }
+    });
+  }, [logs, tablePrefs.sortField, tablePrefs.sortAsc]);
+
+  const paginatedLogs = useMemo(
+    () => paginateList(sortedLogs, tablePrefs.currentPage, tablePrefs.pageSize),
+    [sortedLogs, tablePrefs.currentPage, tablePrefs.pageSize]
+  );
 
   const fetchAuditLogs = useCallback(async () => {
     if (!isSuperuser) {
@@ -359,7 +408,19 @@ export const AuditoriaModule: React.FC<AuditoriaModuleProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex items-center gap-2 text-xs flex-wrap">
+            <TableColumnManager
+              orderedColumns={tablePrefs.orderedColumns}
+              hiddenColumns={tablePrefs.hiddenColumns}
+              onToggleVisibility={tablePrefs.toggleColumnVisibility}
+              onMoveColumn={tablePrefs.moveColumn}
+              onReorderColumns={tablePrefs.reorderColumns}
+              onReset={tablePrefs.resetPreferences}
+              sortField={tablePrefs.sortField}
+              sortAsc={tablePrefs.sortAsc}
+              onSortChange={tablePrefs.toggleSort}
+            />
+
             <button
               type="button"
               onClick={() => setOrderDir((prev) => (prev === 'DESC' ? 'ASC' : 'DESC'))}
@@ -476,77 +537,126 @@ export const AuditoriaModule: React.FC<AuditoriaModuleProps> = ({
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
-              <thead className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="py-3 px-4">Fecha y Hora</th>
-                  <th className="py-3 px-4">Categoría</th>
-                  <th className="py-3 px-4">Operación / Módulo</th>
-                  <th className="py-3 px-4">Detalle de la Acción</th>
-                  <th className="py-3 px-4">Usuario / Rol</th>
-                  <th className="py-3 px-4 text-right">Inspección</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {logs.map((entry) => {
-                  const cat = CATEGORY_LABELS[entry.categoria] || {
-                    label: entry.categoria,
-                    tone: 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
-                  };
-                  return (
-                    <tr key={entry.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                      <td className="py-3 px-4 whitespace-nowrap font-mono tabular-nums">
-                        <div className="font-semibold text-slate-900 dark:text-white">{entry.fechaDia}</div>
-                        <div className="text-[11px] text-slate-400">{entry.hora}</div>
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <span className={`inline-block px-2 py-0.5 text-[11px] font-semibold rounded border ${cat.tone}`}>
-                          {cat.label}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="font-mono text-[11px] font-bold text-slate-900 dark:text-slate-100">
-                          {entry.operacion}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {entry.modulo}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 max-w-md">
-                        <div className="text-slate-800 dark:text-slate-200 line-clamp-2">
-                          {entry.descripcion}
-                        </div>
-                        {entry.entidadId && (
-                          <span className="text-[10px] font-mono text-slate-400">
-                            {entry.entidad} #{entry.entidadId}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="font-mono font-semibold text-slate-900 dark:text-white">
-                          {entry.usuario}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {entry.usuarioRol || 'Sin rol'}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedEntry(entry)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Detalle</span>
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
+                <thead className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    {tablePrefs.visibleColumns.map((col) => (
+                      <SortableHeader
+                        key={col.id}
+                        label={col.label}
+                        field={col.id}
+                        currentSortField={tablePrefs.sortField}
+                        sortAsc={tablePrefs.sortAsc}
+                        onSort={tablePrefs.toggleSort}
+                        className="py-3 px-4 whitespace-nowrap"
+                      />
+                    ))}
+                    <th className="py-3 px-4 text-right whitespace-nowrap">Inspección</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {paginatedLogs.map((entry) => {
+                    const cat = CATEGORY_LABELS[entry.categoria] || {
+                      label: entry.categoria,
+                      tone: 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+                    };
+                    const del = delegaciones.find((d) => d.id === entry.delegacionId);
+
+                    const renderCell = (colId: string) => {
+                      switch (colId) {
+                        case 'fechaHora':
+                          return (
+                            <td key={colId} className="py-3 px-4 whitespace-nowrap font-mono tabular-nums">
+                              <div className="font-semibold text-slate-900 dark:text-white">{entry.fechaDia}</div>
+                              <div className="text-[11px] text-slate-400">{entry.hora}</div>
+                            </td>
+                          );
+                        case 'categoria':
+                          return (
+                            <td key={colId} className="py-3 px-4 whitespace-nowrap">
+                              <span className={`inline-block px-2 py-0.5 text-[11px] font-semibold rounded border ${cat.tone}`}>
+                                {cat.label}
+                              </span>
+                            </td>
+                          );
+                        case 'operacion':
+                          return (
+                            <td key={colId} className="py-3 px-4">
+                              <div className="font-mono text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                                {entry.operacion}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {entry.modulo}
+                              </div>
+                            </td>
+                          );
+                        case 'descripcion':
+                          return (
+                            <td key={colId} className="py-3 px-4 max-w-md">
+                              <div className="text-slate-800 dark:text-slate-200 line-clamp-2">
+                                {entry.descripcion}
+                              </div>
+                              {entry.entidadId && (
+                                <span className="text-[10px] font-mono text-slate-400">
+                                  {entry.entidad} #{entry.entidadId}
+                                </span>
+                              )}
+                            </td>
+                          );
+                        case 'usuario':
+                          return (
+                            <td key={colId} className="py-3 px-4 whitespace-nowrap">
+                              <div className="font-mono font-semibold text-slate-900 dark:text-white">
+                                {entry.usuario}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {entry.usuarioRol || 'Sin rol'}
+                              </div>
+                            </td>
+                          );
+                        case 'delegacionIp':
+                          return (
+                            <td key={colId} className="py-3 px-4 whitespace-nowrap font-mono text-[11px]">
+                              <div>{del ? `${del.codigo} - ${del.ciudad}` : `#${entry.delegacionId || 1}`}</div>
+                              <div className="text-slate-400">{entry.ipAddress || 'local'}</div>
+                            </td>
+                          );
+                        default:
+                          return <td key={colId} className="py-3 px-4">-</td>;
+                      }
+                    };
+
+                    return (
+                      <tr key={entry.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                        {tablePrefs.visibleColumns.map((col) => renderCell(col.id))}
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedEntry(entry)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Detalle</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <TablePagination
+              totalItems={sortedLogs.length}
+              currentPage={tablePrefs.currentPage}
+              pageSize={tablePrefs.pageSize}
+              onPageChange={tablePrefs.setCurrentPage}
+              onPageSizeChange={tablePrefs.setPageSize}
+              itemLabel="eventos"
+            />
+          </>
         )}
       </div>
 

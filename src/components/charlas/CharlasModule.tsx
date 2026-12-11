@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   BookOpen,
   Plus,
@@ -23,6 +23,15 @@ import { generateCharlasDoc, SgpPaperSize, SgpOrientation } from '../../utils/sg
 import { exportIndividualJson } from '../../utils/sgpBackupZip';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { PdfPreviewModal } from '../common/PdfPreviewModal';
+import { TablePagination } from '../common/TablePagination';
+import { TableColumnManager, SortableHeader } from '../common/TableColumnManager';
+import {
+  useTablePreferences,
+  TableColumnDef,
+  parseDdmmyyyyTimestamp,
+  compareStringsNatural,
+  paginateList
+} from '../../hooks/useTablePreferences';
 import { sgpManager } from '../../db/dexieDb';
 import { usePermissions } from '../../context/PermissionsContext';
 import {
@@ -30,6 +39,16 @@ import {
   getCharlaReminderInfo,
   getUpcomingCharlasReminders
 } from '../../utils/charlaReminders';
+
+const CHARLA_COLUMNS: TableColumnDef[] = [
+  { id: 'fecha', label: 'Fecha', sortable: true },
+  { id: 'hora', label: 'Hora', sortable: true },
+  { id: 'localidad', label: 'Localidad', sortable: true },
+  { id: 'lugarInstitucion', label: 'Lugar / Institución', sortable: true },
+  { id: 'temaTratado', label: 'Tema', sortable: true },
+  { id: 'personalDesignado', label: 'Disertante Designado', sortable: true },
+  { id: 'observaciones', label: 'Observaciones', sortable: true }
+];
 
 interface CharlasModuleProps {
   charlas: Charla[];
@@ -135,6 +154,41 @@ export const CharlasModule: React.FC<CharlasModuleProps> = ({
       return true;
     });
   }, [charlas, selectedLocalidad, searchTerm]);
+
+  const tablePrefs = useTablePreferences('charlas', CHARLA_COLUMNS, 'fecha', false);
+
+  useEffect(() => {
+    tablePrefs.setCurrentPage(1);
+  }, [searchTerm, selectedLocalidad, viewMode]);
+
+  const sortedCharlas = useMemo(() => {
+    const dir = tablePrefs.sortAsc ? 1 : -1;
+    return [...filteredCharlas].sort((a, b) => {
+      switch (tablePrefs.sortField) {
+        case 'fecha':
+          return (parseDdmmyyyyTimestamp(a.fecha) - parseDdmmyyyyTimestamp(b.fecha)) * dir;
+        case 'hora':
+          return compareStringsNatural(a.hora, b.hora) * dir;
+        case 'localidad':
+          return compareStringsNatural(a.localidad, b.localidad) * dir;
+        case 'lugarInstitucion':
+          return compareStringsNatural(a.lugarInstitucion, b.lugarInstitucion) * dir;
+        case 'temaTratado':
+          return compareStringsNatural(a.temaTratado, b.temaTratado) * dir;
+        case 'personalDesignado':
+          return compareStringsNatural(a.personalDesignado, b.personalDesignado) * dir;
+        case 'observaciones':
+          return compareStringsNatural(a.observaciones, b.observaciones) * dir;
+        default:
+          return 0;
+      }
+    });
+  }, [filteredCharlas, tablePrefs.sortField, tablePrefs.sortAsc]);
+
+  const paginatedCharlas = useMemo(
+    () => paginateList(sortedCharlas, tablePrefs.currentPage, tablePrefs.pageSize),
+    [sortedCharlas, tablePrefs.currentPage, tablePrefs.pageSize]
+  );
 
   // Aggregate by location
   const byLocationGroups = useMemo(() => {
@@ -399,10 +453,24 @@ export const CharlasModule: React.FC<CharlasModuleProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="text-slate-400 text-xs">
-              Mostrando <strong className="text-slate-700 dark:text-slate-200 font-mono">{filteredCharlas.length}</strong> de <span className="font-mono">{charlas.length}</span> actividades
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="text-slate-400 text-xs tabular-nums">
+              Mostrando <strong className="text-slate-700 dark:text-slate-200 font-mono">{(viewMode === 'cards' || viewMode === 'table') ? paginatedCharlas.length : filteredCharlas.length}</strong> de <span className="font-mono">{sortedCharlas.length}</span> actividades
             </span>
+
+            {viewMode === 'table' && (
+              <TableColumnManager
+                orderedColumns={tablePrefs.orderedColumns}
+                hiddenColumns={tablePrefs.hiddenColumns}
+                onToggleVisibility={tablePrefs.toggleColumnVisibility}
+                onMoveColumn={tablePrefs.moveColumn}
+                onReorderColumns={tablePrefs.reorderColumns}
+                onReset={tablePrefs.resetPreferences}
+                sortField={tablePrefs.sortField}
+                sortAsc={tablePrefs.sortAsc}
+                onSortChange={tablePrefs.toggleSort}
+              />
+            )}
 
             {/* View mode switcher */}
             <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
@@ -492,8 +560,9 @@ export const CharlasModule: React.FC<CharlasModuleProps> = ({
 
       {/* VIEW 1: CARDS */}
       {viewMode === 'cards' && (
+        <div className="space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredCharlas.map((ch) => (
+          {paginatedCharlas.map((ch) => (
             <div
               key={ch.id}
               className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-3 flex flex-col justify-between hover:shadow-md transition-shadow"
@@ -567,11 +636,24 @@ export const CharlasModule: React.FC<CharlasModuleProps> = ({
             </div>
           ))}
 
-          {filteredCharlas.length === 0 && (
+          {sortedCharlas.length === 0 && (
             <div className="col-span-full py-12 text-center text-slate-400 text-xs italic bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
               No se encontraron charlas comunitarias con los filtros aplicados.
             </div>
           )}
+        </div>
+        {sortedCharlas.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+            <TablePagination
+              totalItems={sortedCharlas.length}
+              currentPage={tablePrefs.currentPage}
+              pageSize={tablePrefs.pageSize}
+              onPageChange={tablePrefs.setCurrentPage}
+              onPageSizeChange={tablePrefs.setPageSize}
+              itemLabel="charlas"
+            />
+          </div>
+        )}
         </div>
       )}
 
@@ -582,79 +664,123 @@ export const CharlasModule: React.FC<CharlasModuleProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-500 font-bold uppercase tracking-wider text-[11px]">
-                  <th className="py-3 px-3">Fecha</th>
-                  <th className="py-3 px-3">Hora</th>
-                  <th className="py-3 px-3">Localidad</th>
-                  <th className="py-3 px-3">Lugar / Institución</th>
-                  <th className="py-3 px-3">Tema</th>
-                  <th className="py-3 px-3">Disertante Designado</th>
-                  <th className="py-3 px-3">Observaciones</th>
-                  <th className="py-3 px-3 text-right">Acciones</th>
+                  {tablePrefs.visibleColumns.map((col) => (
+                    <SortableHeader
+                      key={col.id}
+                      label={col.label}
+                      field={col.id}
+                      currentSortField={tablePrefs.sortField}
+                      sortAsc={tablePrefs.sortAsc}
+                      onSort={tablePrefs.toggleSort}
+                      className="py-3 px-3 whitespace-nowrap"
+                    />
+                  ))}
+                  <th className="py-3 px-3 text-right whitespace-nowrap">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                {filteredCharlas.map((ch) => (
-                  <tr key={ch.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                    <td className="py-2.5 px-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
-                      <div className="flex items-center gap-1.5">
-                        <span>{ch.fecha}</span>
-                        {renderReminderBadge(ch)}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 font-mono font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                      {ch.hora ? `${ch.hora} hs` : '-'}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-mono text-[11px]">
-                        {ch.localidad}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 font-medium text-slate-700 dark:text-slate-300">
-                      {ch.lugarInstitucion}
-                    </td>
-                    <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white max-w-xs">
-                      {ch.temaTratado}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">
-                      {ch.personalDesignado || '-'}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-500 italic max-w-xs truncate">
-                      {ch.observaciones || '-'}
-                    </td>
-                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        {perms.canEdit && (
-                          <button
-                            onClick={() => openEditModal(ch)}
-                            className="text-slate-400 hover:text-blue-600 p-1"
-                            title="Editar"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                        )}
-                        {perms.canDelete && (
-                          <button
-                            onClick={() => ch.id && setDeleteTargetId(ch.id)}
-                            className="text-slate-400 hover:text-rose-600 p-1"
-                            title="Eliminar"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                        {!perms.canEdit && !perms.canDelete && (
-                          <span className="text-[11px] text-slate-400">-</span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {paginatedCharlas.map((ch) => {
+                  const renderCell = (colId: string) => {
+                    switch (colId) {
+                      case 'fecha':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-mono tabular-nums font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <span>{ch.fecha}</span>
+                              {renderReminderBadge(ch)}
+                            </div>
+                          </td>
+                        );
+                      case 'hora':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {ch.hora ? `${ch.hora} hs` : '-'}
+                          </td>
+                        );
+                      case 'localidad':
+                        return (
+                          <td key={colId} className="py-2.5 px-3">
+                            <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-mono text-[11px]">
+                              {ch.localidad}
+                            </span>
+                          </td>
+                        );
+                      case 'lugarInstitucion':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-medium text-slate-700 dark:text-slate-300">
+                            {ch.lugarInstitucion}
+                          </td>
+                        );
+                      case 'temaTratado':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-bold text-slate-900 dark:text-white max-w-xs">
+                            {ch.temaTratado}
+                          </td>
+                        );
+                      case 'personalDesignado':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 text-slate-600 dark:text-slate-400">
+                            {ch.personalDesignado || '-'}
+                          </td>
+                        );
+                      case 'observaciones':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 text-slate-500 italic max-w-xs truncate">
+                            {ch.observaciones || '-'}
+                          </td>
+                        );
+                      default:
+                        return <td key={colId} className="py-2.5 px-3">-</td>;
+                    }
+                  };
+
+                  return (
+                    <tr key={ch.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
+                      {tablePrefs.visibleColumns.map((col) => renderCell(col.id))}
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {perms.canEdit && (
+                            <button
+                              onClick={() => openEditModal(ch)}
+                              className="text-slate-400 hover:text-blue-600 p-1"
+                              title="Editar"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                          )}
+                          {perms.canDelete && (
+                            <button
+                              onClick={() => ch.id && setDeleteTargetId(ch.id)}
+                              className="text-slate-400 hover:text-rose-600 p-1"
+                              title="Eliminar"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                          {!perms.canEdit && !perms.canDelete && (
+                            <span className="text-[11px] text-slate-400">-</span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
-          {filteredCharlas.length === 0 && (
+          {sortedCharlas.length === 0 ? (
             <div className="py-12 text-center text-slate-400 text-xs italic">
               No hay registros para mostrar en la planilla.
             </div>
+          ) : (
+            <TablePagination
+              totalItems={sortedCharlas.length}
+              currentPage={tablePrefs.currentPage}
+              pageSize={tablePrefs.pageSize}
+              onPageChange={tablePrefs.setCurrentPage}
+              onPageSizeChange={tablePrefs.setPageSize}
+              itemLabel="charlas"
+            />
           )}
         </div>
       )}

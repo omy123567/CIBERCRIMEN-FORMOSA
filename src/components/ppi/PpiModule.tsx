@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   ShieldAlert,
   Search,
@@ -35,11 +35,33 @@ import {
 import { ExpedienteFormModal } from '../expedientes/ExpedienteFormModal';
 import { AttachmentZoomModal } from '../common/AttachmentZoomModal';
 import { PdfPreviewModal } from '../common/PdfPreviewModal';
+import { TablePagination } from '../common/TablePagination';
+import { TableColumnManager, SortableHeader } from '../common/TableColumnManager';
+import {
+  useTablePreferences,
+  TableColumnDef,
+  parseDdmmyyyyTimestamp,
+  compareStringsNatural,
+  paginateList
+} from '../../hooks/useTablePreferences';
 import { drawSgpHeader, drawSgpSignatureBlock } from '../../utils/sgpPdfGenerator';
 import { db, sgpManager } from '../../db/dexieDb';
 import { usePermissions } from '../../context/PermissionsContext';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+
+const PPI_COLUMNS: TableColumnDef[] = [
+  { id: 'actuacion', label: 'Actuación / Expediente', sortable: true },
+  { id: 'efectivo', label: 'Efectivo PPI Involucrado', sortable: true },
+  { id: 'dni', label: 'D.N.I.', sortable: true },
+  { id: 'plazaServicio', label: 'Plaza / Prestación', sortable: true },
+  { id: 'juzgado', label: 'Juzgado Solicitante', sortable: true },
+  { id: 'labor', label: 'Labor / Diligencia', sortable: true },
+  { id: 'caratula', label: 'Carátula / Resumen', sortable: true },
+  { id: 'estado', label: 'Estado', sortable: true },
+  { id: 'fecha', label: 'Fecha / Elevación', sortable: true },
+  { id: 'dependencia', label: 'Dependencia', sortable: true, defaultVisible: false }
+];
 
 interface PpiModuleProps {
   expedientes: Expediente[];
@@ -237,6 +259,52 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
       return true;
     });
   }, [ppiItems, filterJerarquia, filterJuzgado, filterEstado, filterOficio, searchTerm]);
+
+  const tablePrefs = useTablePreferences('ppi', PPI_COLUMNS, 'fecha', false);
+
+  useEffect(() => {
+    tablePrefs.setCurrentPage(1);
+  }, [searchTerm, filterJerarquia, filterJuzgado, filterEstado, filterOficio, viewMode]);
+
+  const sortedList = useMemo(() => {
+    const copy = [...filteredList];
+    const dir = tablePrefs.sortAsc ? 1 : -1;
+    copy.sort((a, b) => {
+      switch (tablePrefs.sortField) {
+        case 'actuacion':
+          return compareStringsNatural(a.actuacionLabel, b.actuacionLabel) * dir;
+        case 'efectivo':
+          return compareStringsNatural(`${a.apellidoNombre} ${a.jerarquia}`, `${b.apellidoNombre} ${b.jerarquia}`) * dir;
+        case 'dni':
+          return compareStringsNatural(a.dni, b.dni) * dir;
+        case 'plazaServicio':
+          return compareStringsNatural(a.plazaOrServicioValue, b.plazaOrServicioValue) * dir;
+        case 'juzgado':
+          return compareStringsNatural(a.juzgado, b.juzgado) * dir;
+        case 'labor':
+          return compareStringsNatural(a.requerimientoOrDiligencia, b.requerimientoOrDiligencia) * dir;
+        case 'caratula':
+          return compareStringsNatural(a.caratulaOrResumen, b.caratulaOrResumen) * dir;
+        case 'estado':
+          return compareStringsNatural(a.estado, b.estado) * dir;
+        case 'dependencia':
+          return compareStringsNatural(a.dependenciaOrPrestacion, b.dependenciaOrPrestacion) * dir;
+        case 'fecha':
+        default: {
+          const tsA = parseDdmmyyyyTimestamp(a.fechaElevacion || a.fecha);
+          const tsB = parseDdmmyyyyTimestamp(b.fechaElevacion || b.fecha);
+          if (tsA !== tsB) return (tsA - tsB) * dir;
+          return compareStringsNatural(a.actuacionLabel, b.actuacionLabel) * dir;
+        }
+      }
+    });
+    return copy;
+  }, [filteredList, tablePrefs.sortField, tablePrefs.sortAsc]);
+
+  const paginatedList = useMemo(
+    () => paginateList(sortedList, tablePrefs.currentPage, tablePrefs.pageSize),
+    [sortedList, tablePrefs.currentPage, tablePrefs.pageSize]
+  );
 
   // Metrics
   const metrics = useMemo(() => {
@@ -637,10 +705,24 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Mostrando <strong className="text-slate-900 dark:text-white">{filteredList.length}</strong> de <strong className="text-slate-900 dark:text-white">{ppiItems.length}</strong> causas PPI
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+              Mostrando <strong className="text-slate-900 dark:text-white font-mono">{paginatedList.length}</strong> de <strong className="text-slate-900 dark:text-white font-mono">{sortedList.length}</strong> causas PPI
             </div>
+
+            {viewMode === 'table' && (
+              <TableColumnManager
+                orderedColumns={tablePrefs.orderedColumns}
+                hiddenColumns={tablePrefs.hiddenColumns}
+                onToggleVisibility={tablePrefs.toggleColumnVisibility}
+                onMoveColumn={tablePrefs.moveColumn}
+                onReorderColumns={tablePrefs.reorderColumns}
+                onReset={tablePrefs.resetPreferences}
+                sortField={tablePrefs.sortField}
+                sortAsc={tablePrefs.sortAsc}
+                onSortChange={tablePrefs.toggleSort}
+              />
+            )}
 
             <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5">
               <button
@@ -769,8 +851,9 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
         </div>
       ) : viewMode === 'cards' ? (
         /* ================= CARDS VIEW ================= */
+        <div className="space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filteredList.map((item) => {
+          {paginatedList.map((item) => {
             const exp = item.expediente;
             const custom = item.custom || {};
 
@@ -972,6 +1055,17 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
             );
           })}
         </div>
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+          <TablePagination
+            totalItems={sortedList.length}
+            currentPage={tablePrefs.currentPage}
+            pageSize={tablePrefs.pageSize}
+            onPageChange={tablePrefs.setCurrentPage}
+            onPageSizeChange={tablePrefs.setPageSize}
+            itemLabel="causas PPI"
+          />
+        </div>
+        </div>
       ) : (
         /* ================= TABLE VIEW ================= */
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
@@ -979,79 +1073,119 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-sky-900/10 dark:bg-sky-950/40 text-sky-900 dark:text-sky-300 font-bold border-b border-sky-200 dark:border-sky-900 uppercase text-[10px]">
-                  <th className="py-3 px-4">Actuación / Expediente</th>
-                  <th className="py-3 px-4">Efectivo PPI Involucrado</th>
-                  <th className="py-3 px-4">Plaza / Prestación Servicio</th>
-                  <th className="py-3 px-4">Juzgado Solicitante</th>
-                  <th className="py-3 px-4">Labor / Diligencia</th>
-                  <th className="py-3 px-4">Estado</th>
-                  <th className="py-3 px-4">Fecha / Elevación</th>
-                  <th className="py-3 px-4 text-right">Acciones</th>
+                  {tablePrefs.visibleColumns.map((col) => (
+                    <SortableHeader
+                      key={col.id}
+                      label={col.label}
+                      field={col.id}
+                      currentSortField={tablePrefs.sortField}
+                      sortAsc={tablePrefs.sortAsc}
+                      onSort={tablePrefs.toggleSort}
+                      className="py-3 px-4 whitespace-nowrap"
+                    />
+                  ))}
+                  <th className="py-3 px-4 text-right whitespace-nowrap">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredList.map((item) => {
+                {paginatedList.map((item) => {
                   const exp = item.expediente;
+                  const renderCell = (colId: string) => {
+                    switch (colId) {
+                      case 'actuacion':
+                        return (
+                          <td key={colId} className="py-3 px-4 font-mono tabular-nums font-bold text-sky-900 dark:text-sky-300 whitespace-nowrap">
+                            {item.actuacionLabel}
+                            <div className="text-[10px] text-slate-400 font-normal">
+                              {item.subLabel}
+                            </div>
+                          </td>
+                        );
+                      case 'efectivo':
+                        return (
+                          <td key={colId} className="py-3 px-4 whitespace-nowrap">
+                            <div className="font-bold text-slate-900 dark:text-white">
+                              {item.jerarquia} {item.apellidoNombre}
+                            </div>
+                          </td>
+                        );
+                      case 'dni':
+                        return (
+                          <td key={colId} className="py-3 px-4 font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            {item.dni || 'S/D'}
+                          </td>
+                        );
+                      case 'plazaServicio':
+                        return (
+                          <td key={colId} className="py-3 px-4 font-mono tabular-nums font-bold text-indigo-700 dark:text-indigo-400 whitespace-nowrap">
+                            {item.plazaOrServicioValue}
+                          </td>
+                        );
+                      case 'juzgado':
+                        return (
+                          <td key={colId} className="py-3 px-4 max-w-xs truncate text-slate-700 dark:text-slate-300" title={item.juzgado}>
+                            {item.juzgado}
+                          </td>
+                        );
+                      case 'labor':
+                        return (
+                          <td key={colId} className="py-3 px-4 font-semibold text-teal-700 dark:text-teal-400 whitespace-nowrap">
+                            {item.requerimientoOrDiligencia}
+                          </td>
+                        );
+                      case 'caratula':
+                        return (
+                          <td key={colId} className="py-3 px-4 max-w-xs truncate text-slate-600 dark:text-slate-400" title={item.caratulaOrResumen}>
+                            {item.caratulaOrResumen || '-'}
+                          </td>
+                        );
+                      case 'estado':
+                        return (
+                          <td key={colId} className="py-3 px-4 whitespace-nowrap">
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              item.source === 'DENUNCIA'
+                                ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300'
+                                : item.estado === 'Elevado'
+                                ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
+                                : item.estado === 'Diligenciado'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                            }`}>
+                              {item.estado}
+                            </span>
+                          </td>
+                        );
+                      case 'fecha':
+                        return (
+                          <td key={colId} className="py-3 px-4 whitespace-nowrap font-mono tabular-nums">
+                            {item.source === 'DENUNCIA' ? (
+                              <span className="text-[11px] text-slate-600 dark:text-slate-300">{item.fecha}</span>
+                            ) : item.isDelivered ? (
+                              <span className="text-emerald-700 dark:text-emerald-400 font-bold text-[11px] flex items-center gap-1">
+                                <CheckCircle className="w-3 h-3" />
+                                {item.fechaElevacion || 'Elevado'}
+                              </span>
+                            ) : (
+                              <span className="text-amber-600 dark:text-amber-400 text-[11px] font-sans">
+                                No entregado
+                              </span>
+                            )}
+                          </td>
+                        );
+                      case 'dependencia':
+                        return (
+                          <td key={colId} className="py-3 px-4 max-w-xs truncate text-slate-600 dark:text-slate-300" title={item.dependenciaOrPrestacion}>
+                            {item.dependenciaOrPrestacion}
+                          </td>
+                        );
+                      default:
+                        return <td key={colId} className="py-3 px-4">-</td>;
+                    }
+                  };
+
                   return (
                     <tr key={item.key} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-4 font-mono font-bold text-sky-900 dark:text-sky-300 whitespace-nowrap">
-                        {item.actuacionLabel}
-                        <div className="text-[10px] text-slate-400 font-normal">
-                          {item.subLabel}
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <div className="font-bold text-slate-900 dark:text-white">
-                          {item.jerarquia} {item.apellidoNombre}
-                        </div>
-                        {item.dni && (
-                          <div className="text-[10px] text-slate-500 font-mono">
-                            DNI: {item.dni}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4 font-mono font-bold text-indigo-700 dark:text-indigo-400">
-                        {item.plazaOrServicioValue}
-                      </td>
-
-                      <td className="py-3 px-4 max-w-xs truncate text-slate-700 dark:text-slate-300">
-                        {item.juzgado}
-                      </td>
-
-                      <td className="py-3 px-4 font-semibold text-teal-700 dark:text-teal-400">
-                        {item.requerimientoOrDiligencia}
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          item.source === 'DENUNCIA'
-                            ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300'
-                            : item.estado === 'Elevado'
-                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                            : item.estado === 'Diligenciado'
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                        }`}>
-                          {item.estado}
-                        </span>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        {item.source === 'DENUNCIA' ? (
-                          <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">{item.fecha}</span>
-                        ) : item.isDelivered ? (
-                          <span className="text-emerald-700 dark:text-emerald-400 font-bold text-[11px] flex items-center gap-1">
-                            <CheckCircle className="w-3 h-3" />
-                            {item.fechaElevacion || 'Elevado'}
-                          </span>
-                        ) : (
-                          <span className="text-amber-600 dark:text-amber-400 text-[11px]">
-                            No entregado
-                          </span>
-                        )}
-                      </td>
+                      {tablePrefs.visibleColumns.map((col) => renderCell(col.id))}
 
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
@@ -1097,6 +1231,14 @@ export const PpiModule: React.FC<PpiModuleProps> = ({
               </tbody>
             </table>
           </div>
+          <TablePagination
+            totalItems={sortedList.length}
+            currentPage={tablePrefs.currentPage}
+            pageSize={tablePrefs.pageSize}
+            onPageChange={tablePrefs.setCurrentPage}
+            onPageSizeChange={tablePrefs.setPageSize}
+            itemLabel="causas PPI"
+          />
         </div>
       )}
 

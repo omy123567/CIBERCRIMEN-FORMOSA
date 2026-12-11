@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Users,
   Plus,
@@ -32,7 +32,34 @@ import { PersonalFichaPdfModal } from './PersonalFichaPdfModal';
 import { exportPersonalAgrupadoTxt, exportIndividualJson } from '../../utils/sgpBackupZip';
 import { sgpManager } from '../../db/dexieDb';
 import { AttachmentZoomModal } from '../common/AttachmentZoomModal';
+import { TablePagination } from '../common/TablePagination';
+import { TableColumnManager, SortableHeader } from '../common/TableColumnManager';
+import {
+  useTablePreferences,
+  TableColumnDef,
+  parseDdmmyyyyTimestamp,
+  compareStringsNatural,
+  paginateList
+} from '../../hooks/useTablePreferences';
 import { usePermissions } from '../../context/PermissionsContext';
+
+const PERSONAL_COLUMNS: TableColumnDef[] = [
+  { id: 'jerarquia', label: 'Jerarquía', sortable: true },
+  { id: 'apellidoNombre', label: 'Apellido y Nombre', sortable: true },
+  { id: 'dni', label: 'D.N.I.', sortable: true },
+  { id: 'cedulaProvincial', label: 'Cédula Prov.', sortable: true },
+  { id: 'plaza', label: 'Plaza', sortable: true },
+  { id: 'grupo', label: 'Guardia / Turno', sortable: true },
+  { id: 'fechaIngreso', label: 'Ingreso', sortable: true, defaultVisible: false },
+  { id: 'antiguedad', label: 'Antigüedad', sortable: true },
+  { id: 'licenciaConducir', label: 'Licencia Conducir', sortable: true },
+  { id: 'armaAsignada', label: 'Arma Asignada', sortable: true },
+  { id: 'telefono', label: 'Teléfono', sortable: true, defaultVisible: false },
+  { id: 'email', label: 'Email', sortable: true, defaultVisible: false },
+  { id: 'domicilio', label: 'Domicilio', sortable: true, defaultVisible: false },
+  { id: 'adjuntos', label: 'Adjuntos', sortable: true },
+  { id: 'disponible', label: 'Estado', sortable: true }
+];
 
 interface PersonalModuleProps {
   personalList: Personal[];
@@ -181,6 +208,60 @@ export const PersonalModule: React.FC<PersonalModuleProps> = ({
     return diff > 0 ? diff : 0;
   };
 
+  const tablePrefs = useTablePreferences('personal', PERSONAL_COLUMNS, 'apellidoNombre', true);
+
+  useEffect(() => {
+    tablePrefs.setCurrentPage(1);
+  }, [searchTerm, filterGrupo, filterJerarquia, filterDisponible, viewMode]);
+
+  const sortedPersonal = useMemo(() => {
+    const copy = [...filteredPersonal];
+    const dir = tablePrefs.sortAsc ? 1 : -1;
+    copy.sort((a, b) => {
+      const ca = parseCustom(a);
+      const cb = parseCustom(b);
+      switch (tablePrefs.sortField) {
+        case 'jerarquia':
+          return compareStringsNatural(a.jerarquia, b.jerarquia) * dir;
+        case 'dni':
+          return compareStringsNatural(a.dni, b.dni) * dir;
+        case 'cedulaProvincial':
+          return compareStringsNatural(ca.cedulaProvincial || a.cedulaProvincial, cb.cedulaProvincial || b.cedulaProvincial) * dir;
+        case 'plaza':
+          return compareStringsNatural(a.plaza, b.plaza) * dir;
+        case 'grupo':
+          return compareStringsNatural(a.grupo, b.grupo) * dir;
+        case 'fechaIngreso':
+          return (parseDdmmyyyyTimestamp(a.fechaIngreso) - parseDdmmyyyyTimestamp(b.fechaIngreso)) * dir;
+        case 'antiguedad':
+          return (calculateAntiguedad(a.fechaIngreso) - calculateAntiguedad(b.fechaIngreso)) * dir;
+        case 'licenciaConducir':
+          return compareStringsNatural(ca.licenciaConducirEstado || 'VIGENTE', cb.licenciaConducirEstado || 'VIGENTE') * dir;
+        case 'armaAsignada':
+          return compareStringsNatural(ca.armaAsignada, cb.armaAsignada) * dir;
+        case 'telefono':
+          return compareStringsNatural(ca.telefono, cb.telefono) * dir;
+        case 'email':
+          return compareStringsNatural(ca.email, cb.email) * dir;
+        case 'domicilio':
+          return compareStringsNatural(ca.domicilio, cb.domicilio) * dir;
+        case 'adjuntos':
+          return ((ca.documentosAdjuntos?.length || 0) - (cb.documentosAdjuntos?.length || 0)) * dir;
+        case 'disponible':
+          return ((a.disponible ? 1 : 0) - (b.disponible ? 1 : 0)) * dir;
+        case 'apellidoNombre':
+        default:
+          return compareStringsNatural(a.apellidoNombre, b.apellidoNombre) * dir;
+      }
+    });
+    return copy;
+  }, [filteredPersonal, tablePrefs.sortField, tablePrefs.sortAsc]);
+
+  const paginatedPersonal = useMemo(
+    () => paginateList(sortedPersonal, tablePrefs.currentPage, tablePrefs.pageSize),
+    [sortedPersonal, tablePrefs.currentPage, tablePrefs.pageSize]
+  );
+
   const getPpiCountForPerson = (person: Personal) => {
     if (!expedientes || expedientes.length === 0) return 0;
     return expedientes.filter((exp) => {
@@ -314,10 +395,24 @@ export const PersonalModule: React.FC<PersonalModuleProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="text-slate-400 text-xs">
-              Mostrando <strong className="text-slate-700 dark:text-slate-200 font-mono">{filteredPersonal.length}</strong> de <span className="font-mono">{personalList.length}</span> efectivos
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="text-slate-400 text-xs tabular-nums">
+              Mostrando <strong className="text-slate-700 dark:text-slate-200 font-mono">{paginatedPersonal.length}</strong> de <span className="font-mono">{sortedPersonal.length}</span> efectivos
             </span>
+
+            {viewMode === 'table' && (
+              <TableColumnManager
+                orderedColumns={tablePrefs.orderedColumns}
+                hiddenColumns={tablePrefs.hiddenColumns}
+                onToggleVisibility={tablePrefs.toggleColumnVisibility}
+                onMoveColumn={tablePrefs.moveColumn}
+                onReorderColumns={tablePrefs.reorderColumns}
+                onReset={tablePrefs.resetPreferences}
+                sortField={tablePrefs.sortField}
+                sortAsc={tablePrefs.sortAsc}
+                onSortChange={tablePrefs.toggleSort}
+              />
+            )}
 
             {/* View Switcher: Cards vs Table */}
             <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
@@ -403,8 +498,9 @@ export const PersonalModule: React.FC<PersonalModuleProps> = ({
 
       {/* Main Content View */}
       {viewMode === 'cards' ? (
+        <div className="space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredPersonal.map((person) => {
+          {paginatedPersonal.map((person) => {
             const custom = parseCustom(person);
             const docs = custom.documentosAdjuntos || [];
             const antiguedad = calculateAntiguedad(person.fechaIngreso);
@@ -598,6 +694,19 @@ export const PersonalModule: React.FC<PersonalModuleProps> = ({
             );
           })}
         </div>
+        {sortedPersonal.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+            <TablePagination
+              totalItems={sortedPersonal.length}
+              currentPage={tablePrefs.currentPage}
+              pageSize={tablePrefs.pageSize}
+              onPageChange={tablePrefs.setCurrentPage}
+              onPageSizeChange={tablePrefs.setPageSize}
+              itemLabel="efectivos"
+            />
+          </div>
+        )}
+        </div>
       ) : (
         /* Table View */
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
@@ -605,83 +714,155 @@ export const PersonalModule: React.FC<PersonalModuleProps> = ({
             <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
               <thead className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-bold text-slate-500 uppercase border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="px-4 py-3">Jerarquía y Nombre</th>
-                  <th className="px-3 py-3">DNI / Plaza</th>
-                  <th className="px-3 py-3">Guardia / Turno</th>
-                  <th className="px-3 py-3 text-center">Antigüedad</th>
-                  <th className="px-3 py-3">Licencia Conducir</th>
-                  <th className="px-3 py-3">Arma Asignada</th>
-                  <th className="px-3 py-3 text-center">Adjuntos</th>
-                  <th className="px-3 py-3 text-center">Estado</th>
-                  <th className="px-4 py-3 text-right">Acciones</th>
+                  {tablePrefs.visibleColumns.map((col) => (
+                    <SortableHeader
+                      key={col.id}
+                      label={col.label}
+                      field={col.id}
+                      currentSortField={tablePrefs.sortField}
+                      sortAsc={tablePrefs.sortAsc}
+                      onSort={tablePrefs.toggleSort}
+                      className="px-3 py-3 whitespace-nowrap"
+                    />
+                  ))}
+                  <th className="px-4 py-3 text-right whitespace-nowrap">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-normal">
-                {filteredPersonal.map((person) => {
+                {paginatedPersonal.map((person) => {
                   const custom = parseCustom(person);
                   const docs = custom.documentosAdjuntos || [];
                   const antiguedad = calculateAntiguedad(person.fechaIngreso);
 
+                  const renderCell = (colId: string) => {
+                    switch (colId) {
+                      case 'jerarquia':
+                        return (
+                          <td key={colId} className="px-3 py-3 text-[11px] font-semibold text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                            {person.jerarquia}
+                          </td>
+                        );
+                      case 'apellidoNombre':
+                        return (
+                          <td key={colId} className="px-3 py-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                            {person.apellidoNombre}
+                          </td>
+                        );
+                      case 'dni':
+                        return (
+                          <td key={colId} className="px-3 py-3 font-mono tabular-nums text-[11px] whitespace-nowrap">
+                            {person.dni}
+                          </td>
+                        );
+                      case 'cedulaProvincial':
+                        return (
+                          <td key={colId} className="px-3 py-3 font-mono tabular-nums text-[11px] whitespace-nowrap">
+                            {custom.cedulaProvincial || person.cedulaProvincial || '-'}
+                          </td>
+                        );
+                      case 'plaza':
+                        return (
+                          <td key={colId} className="px-3 py-3 font-mono tabular-nums text-[11px] whitespace-nowrap">
+                            {person.plaza}
+                          </td>
+                        );
+                      case 'grupo':
+                        return (
+                          <td key={colId} className="px-3 py-3 whitespace-nowrap">
+                            {person.grupo}
+                          </td>
+                        );
+                      case 'fechaIngreso':
+                        return (
+                          <td key={colId} className="px-3 py-3 font-mono tabular-nums whitespace-nowrap">
+                            {person.fechaIngreso || '-'}
+                          </td>
+                        );
+                      case 'antiguedad':
+                        return (
+                          <td key={colId} className="px-3 py-3 font-mono tabular-nums font-bold text-blue-600 whitespace-nowrap">
+                            {antiguedad} a.
+                          </td>
+                        );
+                      case 'licenciaConducir':
+                        return (
+                          <td key={colId} className="px-3 py-3 whitespace-nowrap">
+                            <div className="font-mono text-[11px]">{custom.licenciaConducirCategorias?.join(', ') || 'S/D'}</div>
+                            <span
+                              className={`text-[9px] font-bold ${
+                                custom.licenciaConducirEstado === 'VENCIDA'
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                              }`}
+                            >
+                              {custom.licenciaConducirEstado || 'VIGENTE'}
+                            </span>
+                          </td>
+                        );
+                      case 'armaAsignada':
+                        return (
+                          <td key={colId} className="px-3 py-3 truncate max-w-[160px]" title={custom.armaAsignada || 'Sin arma'}>
+                            <div>{custom.armaAsignada || 'Sin arma'}</div>
+                            {custom.armaEstado && custom.armaEstado !== 'ASIGNADA' && (
+                              <span className="text-[9px] font-bold text-rose-600">
+                                {custom.armaEstado}
+                              </span>
+                            )}
+                          </td>
+                        );
+                      case 'telefono':
+                        return (
+                          <td key={colId} className="px-3 py-3 font-mono tabular-nums whitespace-nowrap">
+                            {custom.telefono || '-'}
+                          </td>
+                        );
+                      case 'email':
+                        return (
+                          <td key={colId} className="px-3 py-3 max-w-[160px] truncate" title={custom.email || '-'}>
+                            {custom.email || '-'}
+                          </td>
+                        );
+                      case 'domicilio':
+                        return (
+                          <td key={colId} className="px-3 py-3 max-w-[180px] truncate" title={custom.domicilio || '-'}>
+                            {custom.domicilio ? `${custom.domicilio}${custom.localidad ? ` (${custom.localidad})` : ''}` : '-'}
+                          </td>
+                        );
+                      case 'adjuntos':
+                        return (
+                          <td key={colId} className="px-3 py-3">
+                            <button
+                              onClick={() => setViewingPersonDetails(person)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 text-[11px] font-mono tabular-nums hover:bg-purple-100"
+                            >
+                              <ImageIcon className="w-3 h-3" />
+                              <span>{docs.length}</span>
+                            </button>
+                          </td>
+                        );
+                      case 'disponible':
+                        return (
+                          <td key={colId} className="px-3 py-3 whitespace-nowrap">
+                            <span
+                              className={`text-[11px] font-bold ${
+                                person.disponible
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-rose-700 dark:text-rose-400'
+                              }`}
+                            >
+                              {person.disponible ? 'Activo' : 'No Disp.'}
+                            </span>
+                          </td>
+                        );
+                      default:
+                        return <td key={colId} className="px-3 py-3">-</td>;
+                    }
+                  };
+
                   return (
                     <tr key={person.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                      <td className="px-4 py-3 font-medium text-slate-900 dark:text-white">
-                        <div className="font-bold">{person.apellidoNombre}</div>
-                        <div className="text-[11px] text-blue-600 dark:text-blue-400">{person.jerarquia}</div>
-                      </td>
-                      <td className="px-3 py-3 font-mono text-[11px]">
-                        <div>DNI: {person.dni}</div>
-                        {(custom.cedulaProvincial || person.cedulaProvincial) && (
-                          <div className="text-slate-600 dark:text-slate-300">
-                            C.P.: {custom.cedulaProvincial || person.cedulaProvincial}
-                          </div>
-                        )}
-                        <div className="text-slate-400">Plaza: {person.plaza}</div>
-                      </td>
-                      <td className="px-3 py-3">{person.grupo}</td>
-                      <td className="px-3 py-3 text-center font-mono font-bold text-blue-600">
-                        {antiguedad} a.
-                      </td>
-                      <td className="px-3 py-3">
-                        <div className="font-mono text-[11px]">{custom.licenciaConducirCategorias?.join(', ') || 'S/D'}</div>
-                        <span
-                          className={`text-[9px] font-bold px-1 py-0.2 rounded ${
-                            custom.licenciaConducirEstado === 'VENCIDA'
-                              ? 'bg-rose-100 text-rose-700'
-                              : 'bg-emerald-100 text-emerald-700'
-                          }`}
-                        >
-                          {custom.licenciaConducirEstado || 'VIGENTE'}
-                        </span>
-                      </td>
-                      <td className="px-3 py-3 truncate max-w-[140px]">
-                        <div>{custom.armaAsignada || 'Sin arma'}</div>
-                        {custom.armaEstado && custom.armaEstado !== 'ASIGNADA' && (
-                          <span className="text-[9px] font-bold text-rose-600">
-                            {custom.armaEstado}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-3 text-center">
-                        <button
-                          onClick={() => setViewingPersonDetails(person)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-50 text-purple-700 text-[11px] hover:bg-purple-100"
-                        >
-                          <ImageIcon className="w-3 h-3" />
-                          <span>{docs.length}</span>
-                        </button>
-                      </td>
-                      <td className="px-3 py-3 text-center">
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            person.disponible
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-rose-100 text-rose-800'
-                          }`}
-                        >
-                          {person.disponible ? 'Activo' : 'No Disp.'}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right">
+                      {tablePrefs.visibleColumns.map((col) => renderCell(col.id))}
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1">
                           {perms.canExport && (
                             <button
@@ -721,6 +902,20 @@ export const PersonalModule: React.FC<PersonalModuleProps> = ({
               </tbody>
             </table>
           </div>
+          {sortedPersonal.length === 0 ? (
+            <div className="py-12 text-center text-slate-400 text-xs italic">
+              No se encontraron efectivos con los filtros aplicados.
+            </div>
+          ) : (
+            <TablePagination
+              totalItems={sortedPersonal.length}
+              currentPage={tablePrefs.currentPage}
+              pageSize={tablePrefs.pageSize}
+              onPageChange={tablePrefs.setCurrentPage}
+              onPageSizeChange={tablePrefs.setPageSize}
+              itemLabel="efectivos"
+            />
+          )}
         </div>
       )}
 

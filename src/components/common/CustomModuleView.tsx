@@ -21,8 +21,26 @@ import {
 } from 'lucide-react';
 import { NavModuleItem, SisPolUser, InstitutionalConfig } from '../../types/sgp';
 import { usePermissions } from '../../context/PermissionsContext';
+import { TablePagination } from '../common/TablePagination';
+import { TableColumnManager, SortableHeader } from '../common/TableColumnManager';
+import {
+  useTablePreferences,
+  TableColumnDef,
+  compareStringsNatural,
+  paginateList
+} from '../../hooks/useTablePreferences';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+
+const CUSTOM_COLUMNS: TableColumnDef[] = [
+  { id: 'nro', label: 'N°', sortable: false },
+  { id: 'fechaHora', label: 'Fecha y Hora', sortable: true },
+  { id: 'personalNombre', label: 'Personal a Cargo', sortable: true },
+  { id: 'titulo', label: 'Actividad / Tarea', sortable: true },
+  { id: 'descripcion', label: 'Detalle Operativo', sortable: true },
+  { id: 'observaciones', label: 'Observaciones', sortable: true, defaultVisible: false },
+  { id: 'estado', label: 'Estado', sortable: true }
+];
 
 export interface CustomRecord {
   id: string;
@@ -145,8 +163,14 @@ export const CustomModuleView: React.FC<CustomModuleViewProps> = ({
     localStorage.setItem(storageKey, JSON.stringify(updated));
   };
 
+  const tablePrefs = useTablePreferences('custom_module', CUSTOM_COLUMNS, 'fechaHora', false);
+
+  useEffect(() => {
+    tablePrefs.setCurrentPage(1);
+  }, [searchTerm, filterEstado, currentModuleId]);
+
   const filteredRecords = useMemo(() => {
-    return records.filter((r) => {
+    const filtered = records.filter((r) => {
       const matchSearch =
         !searchTerm.trim() ||
         r.titulo.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -155,7 +179,32 @@ export const CustomModuleView: React.FC<CustomModuleViewProps> = ({
       const matchEstado = filterEstado === 'TODOS' || r.estado === filterEstado;
       return matchSearch && matchEstado;
     });
-  }, [records, searchTerm, filterEstado]);
+
+    const dir = tablePrefs.sortAsc ? 1 : -1;
+    return filtered.sort((a, b) => {
+      switch (tablePrefs.sortField) {
+        case 'fechaHora':
+          return compareStringsNatural(`${a.fecha} ${a.hora}`, `${b.fecha} ${b.hora}`) * dir;
+        case 'personalNombre':
+          return compareStringsNatural(a.personalNombre, b.personalNombre) * dir;
+        case 'titulo':
+          return compareStringsNatural(a.titulo, b.titulo) * dir;
+        case 'descripcion':
+          return compareStringsNatural(a.descripcion, b.descripcion) * dir;
+        case 'observaciones':
+          return compareStringsNatural(a.observaciones, b.observaciones) * dir;
+        case 'estado':
+          return compareStringsNatural(a.estado, b.estado) * dir;
+        default:
+          return 0;
+      }
+    });
+  }, [records, searchTerm, filterEstado, tablePrefs.sortField, tablePrefs.sortAsc]);
+
+  const paginatedRecords = useMemo(
+    () => paginateList(filteredRecords, tablePrefs.currentPage, tablePrefs.pageSize),
+    [filteredRecords, tablePrefs.currentPage, tablePrefs.pageSize]
+  );
 
   // Export PDF Report
   const handleExportPDF = () => {
@@ -366,7 +415,7 @@ export const CustomModuleView: React.FC<CustomModuleViewProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="relative">
               <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
               <input
@@ -388,6 +437,18 @@ export const CustomModuleView: React.FC<CustomModuleViewProps> = ({
               <option value="EN_CURSO">En Curso</option>
               <option value="PENDIENTE">Pendiente</option>
             </select>
+
+            <TableColumnManager
+              orderedColumns={tablePrefs.orderedColumns}
+              hiddenColumns={tablePrefs.hiddenColumns}
+              onToggleVisibility={tablePrefs.toggleColumnVisibility}
+              onMoveColumn={tablePrefs.moveColumn}
+              onReorderColumns={tablePrefs.reorderColumns}
+              onReset={tablePrefs.resetPreferences}
+              sortField={tablePrefs.sortField}
+              sortAsc={tablePrefs.sortAsc}
+              onSortChange={tablePrefs.toggleSort}
+            />
           </div>
         </div>
 
@@ -396,19 +457,39 @@ export const CustomModuleView: React.FC<CustomModuleViewProps> = ({
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
               <tr>
-                <th className="py-2.5 px-3 text-center w-12">N°</th>
-                <th className="py-2.5 px-3">Fecha y Hora</th>
-                <th className="py-2.5 px-3">Personal a Cargo</th>
-                <th className="py-2.5 px-3">Actividad / Tarea</th>
-                <th className="py-2.5 px-3">Detalle Operativo</th>
-                <th className="py-2.5 px-3 text-center">Estado</th>
-                <th className="py-2.5 px-3 text-center w-16">Acciones</th>
+                {tablePrefs.visibleColumns.map((col) => {
+                  const alignClass =
+                    col.id === 'nro'
+                      ? 'text-center w-12'
+                      : col.id === 'estado'
+                      ? 'text-center'
+                      : '';
+                  if (!col.sortable) {
+                    return (
+                      <th key={col.id} className={`py-2.5 px-3 whitespace-nowrap ${alignClass}`}>
+                        {col.label}
+                      </th>
+                    );
+                  }
+                  return (
+                    <SortableHeader
+                      key={col.id}
+                      label={col.label}
+                      field={col.id}
+                      currentSortField={tablePrefs.sortField}
+                      sortAsc={tablePrefs.sortAsc}
+                      onSort={tablePrefs.toggleSort}
+                      className={`py-2.5 px-3 whitespace-nowrap ${alignClass}`}
+                    />
+                  );
+                })}
+                <th className="py-2.5 px-3 text-center w-16 whitespace-nowrap">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {filteredRecords.length === 0 ? (
+              {paginatedRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-400">
+                  <td colSpan={tablePrefs.visibleColumns.length + 1} className="py-8 text-center text-slate-400">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <AlertCircle className="w-6 h-6 text-slate-400" />
                       <span>No se encontraron registros operativos cargados en este módulo.</span>
@@ -425,57 +506,105 @@ export const CustomModuleView: React.FC<CustomModuleViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredRecords.map((r, idx) => (
-                  <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                    <td className="py-2.5 px-3 text-center font-mono text-slate-400 font-bold">
-                      {idx + 1}
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      <div className="font-semibold text-slate-900 dark:text-white">{r.fecha}</div>
-                      <div className="text-[10px] text-slate-400 font-mono">{r.hora} hs</div>
-                    </td>
-                    <td className="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-200">
-                      {r.personalNombre}
-                    </td>
-                    <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">
-                      {r.titulo}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 max-w-xs truncate">
-                      {r.descripcion || '-'}
-                    </td>
-                    <td className="py-2.5 px-3 text-center">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          r.estado === 'CONCLUIDO'
-                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
-                            : r.estado === 'EN_CURSO'
-                            ? 'bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300'
-                            : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        {r.estado}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-center">
-                      {perms.canDelete ? (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteRecord(r.id)}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg transition-colors"
-                          title="Eliminar este registro"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">-</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                paginatedRecords.map((r, idx) => {
+                  const rowNum = (tablePrefs.currentPage - 1) * tablePrefs.pageSize + idx + 1;
+                  const renderCell = (colId: string) => {
+                    switch (colId) {
+                      case 'nro':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 text-center font-mono tabular-nums text-slate-400 font-bold">
+                            {rowNum}
+                          </td>
+                        );
+                      case 'fechaHora':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 whitespace-nowrap font-mono tabular-nums">
+                            <div className="font-semibold text-slate-900 dark:text-white">{r.fecha}</div>
+                            <div className="text-[10px] text-slate-400">{r.hora} hs</div>
+                          </td>
+                        );
+                      case 'personalNombre':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-200">
+                            {r.personalNombre}
+                          </td>
+                        );
+                      case 'titulo':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-bold text-slate-900 dark:text-white">
+                            {r.titulo}
+                          </td>
+                        );
+                      case 'descripcion':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 text-slate-600 dark:text-slate-300 max-w-xs truncate">
+                            {r.descripcion || '-'}
+                          </td>
+                        );
+                      case 'observaciones':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 text-slate-500 italic max-w-xs truncate">
+                            {r.observaciones || '-'}
+                          </td>
+                        );
+                      case 'estado':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 text-center whitespace-nowrap">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                r.estado === 'CONCLUIDO'
+                                  ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                                  : r.estado === 'EN_CURSO'
+                                  ? 'bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300'
+                                  : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {r.estado}
+                            </span>
+                          </td>
+                        );
+                      default:
+                        return <td key={colId} className="py-2.5 px-3">-</td>;
+                    }
+                  };
+
+                  return (
+                    <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                      {tablePrefs.visibleColumns.map((col) => renderCell(col.id))}
+                      <td className="py-2.5 px-3 text-center">
+                        {perms.canDelete ? (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRecord(r.id)}
+                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg transition-colors"
+                            title="Eliminar este registro"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">-</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+
+        {filteredRecords.length > 0 && (
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <TablePagination
+              totalItems={filteredRecords.length}
+              currentPage={tablePrefs.currentPage}
+              pageSize={tablePrefs.pageSize}
+              onPageChange={tablePrefs.setCurrentPage}
+              onPageSizeChange={tablePrefs.setPageSize}
+              itemLabel="registros"
+            />
+          </div>
+        )}
       </div>
 
       {/* New Record Modal */}

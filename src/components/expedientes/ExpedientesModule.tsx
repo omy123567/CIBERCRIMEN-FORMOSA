@@ -34,6 +34,35 @@ import { exportIndividualJson } from '../../utils/sgpBackupZip';
 import { sgpManager } from '../../db/dexieDb';
 import { usePermissions } from '../../context/PermissionsContext';
 import { INFORME_TECNICO_SERIES, getInformeTecnicoSerie } from '../../utils/informeTecnicoHelper';
+import { TablePagination } from '../common/TablePagination';
+import { TableColumnManager, SortableHeader } from '../common/TableColumnManager';
+import {
+  TableColumnDef,
+  useTablePreferences,
+  parseDdmmyyyyTimestamp,
+  compareStringsNatural,
+  paginateList
+} from '../../hooks/useTablePreferences';
+
+const EXPEDIENTE_COLUMNS: TableColumnDef[] = [
+  { id: 'nroExpediente', label: 'N° Expediente / Año', sortable: true, defaultVisible: true },
+  { id: 'fechaIngreso', label: 'Fecha Ingreso', sortable: true, defaultVisible: true },
+  { id: 'tipoOficio', label: 'Tipo de Oficio', sortable: true, defaultVisible: true },
+  { id: 'oficioOrigen', label: 'N° Oficio / Letras', sortable: true, defaultVisible: true },
+  { id: 'tipoRequerimiento', label: 'Requerimiento / Inf. Téc.', sortable: true, defaultVisible: true },
+  { id: 'caratula', label: 'Carátula / Resumen', sortable: true, defaultVisible: true },
+  { id: 'personas', label: 'Personas Vinculadas (DNI)', sortable: true, defaultVisible: true },
+  { id: 'personalAsignado', label: 'Personal a Cargo', sortable: true, defaultVisible: true },
+  { id: 'dependenciaSolicitante', label: 'Dep. Solicitante', sortable: true, defaultVisible: true },
+  { id: 'juzgado', label: 'Juzgado / Fiscalía', sortable: true, defaultVisible: true },
+  { id: 'elevacion', label: 'Elevación / Estado', sortable: true, defaultVisible: true },
+  { id: 'vencimiento', label: 'Plazo / Vencimiento', sortable: true, defaultVisible: true },
+  { id: 'adjuntos', label: 'Adjuntos', sortable: false, defaultVisible: true },
+  { id: 'ppi', label: 'Personal Policial (PPI)', sortable: true, defaultVisible: false },
+  { id: 'tareaRealizada', label: 'Tarea Realizada', sortable: true, defaultVisible: false },
+  { id: 'prioridad', label: 'Prioridad', sortable: true, defaultVisible: false },
+  { id: 'observaciones', label: 'Observaciones', sortable: true, defaultVisible: false }
+];
 
 interface ExpedientesModuleProps {
   expedientes: Expediente[];
@@ -71,6 +100,8 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
   const [filterAnio, setFilterAnio] = useState('');
   const [filterIncompletos, setFilterIncompletos] = useState<'ALL' | 'ONLY_INCOMPLETE' | 'ONLY_COMPLETE'>('ALL');
   const [filterPPI, setFilterPPI] = useState<'ALL' | 'ONLY_PPI' | 'NO_PPI'>('ALL');
+
+  const tablePrefs = useTablePreferences('expedientes', EXPEDIENTE_COLUMNS, 'nroExpediente', false);
 
   // Modals state
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -312,6 +343,76 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
     });
   }, [expedientes, activeTab, filterReq, filterJuzgado, filterEstado, filterAnio, filterIncompletos, filterPPI, searchTerm]);
 
+  const parseExpCustom = (exp: Expediente): Record<string, any> => {
+    try {
+      return exp.customFieldsJson ? JSON.parse(exp.customFieldsJson) : {};
+    } catch {
+      return {};
+    }
+  };
+
+  // Sorted & Paginated Expedientes
+  const sortedExpedientes = useMemo(() => {
+    const dir = tablePrefs.sortAsc ? 1 : -1;
+    const field = tablePrefs.sortField;
+    return [...filteredExpedientes].sort((a, b) => {
+      const ca = parseExpCustom(a);
+      const cb = parseExpCustom(b);
+      switch (field) {
+        case 'nroExpediente': {
+          const ya = Number(a.anio) || 0;
+          const yb = Number(b.anio) || 0;
+          if (ya !== yb) return (ya - yb) * dir;
+          return compareStringsNatural(a.nroExpediente, b.nroExpediente) * dir;
+        }
+        case 'fechaIngreso':
+          return (parseDdmmyyyyTimestamp(a.fechaIngreso) - parseDdmmyyyyTimestamp(b.fechaIngreso)) * dir;
+        case 'tipoOficio':
+          return compareStringsNatural(a.tipoOficio, b.tipoOficio) * dir;
+        case 'oficioOrigen':
+          return compareStringsNatural(ca.oficioOrigen, cb.oficioOrigen) * dir;
+        case 'tipoRequerimiento':
+          return compareStringsNatural(a.tipoRequerimiento, b.tipoRequerimiento) * dir;
+        case 'caratula':
+          return compareStringsNatural(a.caratula, b.caratula) * dir;
+        case 'personas': {
+          const pa = (ca.evidencePersons || []).map((p: any) => p.fullName).join(', ');
+          const pb = (cb.evidencePersons || []).map((p: any) => p.fullName).join(', ');
+          return compareStringsNatural(pa, pb) * dir;
+        }
+        case 'personalAsignado':
+          return compareStringsNatural(ca.personalACargo || a.personalAsignado, cb.personalACargo || b.personalAsignado) * dir;
+        case 'dependenciaSolicitante':
+          return compareStringsNatural(ca.dependenciaSolicitante || a.dependenciaSolicitante, cb.dependenciaSolicitante || b.dependenciaSolicitante) * dir;
+        case 'juzgado':
+          return compareStringsNatural(a.juzgado, b.juzgado) * dir;
+        case 'elevacion':
+          return compareStringsNatural(ca.condicionElevacion || a.estado, cb.condicionElevacion || b.estado) * dir;
+        case 'vencimiento':
+          return (parseDdmmyyyyTimestamp(a.fechaVencimiento) - parseDdmmyyyyTimestamp(b.fechaVencimiento)) * dir;
+        case 'ppi':
+          return compareStringsNatural(ca.ppiApellidoNombre, cb.ppiApellidoNombre) * dir;
+        case 'tareaRealizada':
+          return compareStringsNatural(ca.resumenTareaRealizada, cb.resumenTareaRealizada) * dir;
+        case 'prioridad':
+          return compareStringsNatural(a.prioridad, b.prioridad) * dir;
+        case 'observaciones':
+          return compareStringsNatural(a.observaciones, b.observaciones) * dir;
+        default:
+          return 0;
+      }
+    });
+  }, [filteredExpedientes, tablePrefs.sortField, tablePrefs.sortAsc]);
+
+  React.useEffect(() => {
+    tablePrefs.setCurrentPage(1);
+  }, [activeTab, filterReq, filterJuzgado, filterEstado, filterAnio, filterIncompletos, filterPPI, searchTerm]);
+
+  const paginatedExpedientes = useMemo(
+    () => paginateList(sortedExpedientes, tablePrefs.currentPage, tablePrefs.pageSize),
+    [sortedExpedientes, tablePrefs.currentPage, tablePrefs.pageSize]
+  );
+
   // Selected cases for combination
   const selectedCasesForCombine = useMemo(() => {
     return expedientes.filter((e) => e.id && selectedCaseIds.includes(e.id));
@@ -530,10 +631,12 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
   };
 
   const handleSelectAllFiltered = () => {
-    if (selectedCaseIds.length === filteredExpedientes.length) {
-      setSelectedCaseIds([]);
+    const pageIds = paginatedExpedientes.map((e) => e.id!).filter(Boolean);
+    const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedCaseIds.includes(id));
+    if (allPageSelected) {
+      setSelectedCaseIds((prev) => prev.filter((id) => !pageIds.includes(id)));
     } else {
-      setSelectedCaseIds(filteredExpedientes.map((e) => e.id!).filter(Boolean));
+      setSelectedCaseIds((prev) => Array.from(new Set([...prev, ...pageIds])));
     }
   };
 
@@ -762,8 +865,8 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
 
       {/* Filter and Search Bar with Hide/Show toggle */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => setShowFilters(!showFilters)}
@@ -778,6 +881,18 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
               )}
             </button>
 
+            <TableColumnManager
+              orderedColumns={tablePrefs.orderedColumns}
+              hiddenColumns={tablePrefs.hiddenColumns}
+              onToggleVisibility={tablePrefs.toggleColumnVisibility}
+              onMoveColumn={tablePrefs.moveColumn}
+              onReorderColumns={tablePrefs.reorderColumns}
+              onReset={tablePrefs.resetPreferences}
+              sortField={tablePrefs.sortField}
+              sortAsc={tablePrefs.sortAsc}
+              onSortChange={tablePrefs.toggleSort}
+            />
+
             {activeFiltersCount > 0 && (
               <button
                 type="button"
@@ -789,8 +904,8 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
             )}
           </div>
 
-          <div className="text-slate-400 text-xs">
-            Mostrando <strong className="text-slate-700 dark:text-slate-200 font-mono">{filteredExpedientes.length}</strong> de <span className="font-mono">{expedientes.length}</span> expedientes
+          <div className="text-slate-400 text-xs tabular-nums">
+            Total filtrado: <strong className="text-slate-700 dark:text-slate-200 font-mono">{sortedExpedientes.length}</strong> de <span className="font-mono">{expedientes.length}</span> expedientes
           </div>
         </div>
 
@@ -879,6 +994,7 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
             </p>
           </div>
         ) : (
+          <>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -888,37 +1004,311 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
                       <input
                         type="checkbox"
                         checked={
-                          filteredExpedientes.length > 0 &&
-                          selectedCaseIds.length === filteredExpedientes.length
+                          paginatedExpedientes.length > 0 &&
+                          paginatedExpedientes.every((e) => e.id && selectedCaseIds.includes(e.id))
                         }
                         onChange={handleSelectAllFiltered}
                         className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
-                        title="Seleccionar todos para combinar"
+                        title="Seleccionar todos en esta ventana"
                       />
                     </th>
                   )}
-                  <th className="py-3 px-4">Expediente</th>
-                  <th className="py-3 px-4">Ingreso / Carátula</th>
-                  <th className="py-3 px-4">Requerimiento & Personas</th>
-                  <th className="py-3 px-4">Juzgado Solicitante</th>
-                  <th className="py-3 px-4">Semáforo Vencimiento</th>
-                  <th className="py-3 px-4">Adjuntos</th>
-                  <th className="py-3 px-4 text-right">Acciones</th>
+                  {tablePrefs.visibleColumns.map((col) =>
+                    col.sortable !== false ? (
+                      <SortableHeader
+                        key={col.id}
+                        label={col.label}
+                        field={col.id}
+                        currentSortField={tablePrefs.sortField}
+                        sortAsc={tablePrefs.sortAsc}
+                        onSort={tablePrefs.toggleSort}
+                        className="py-3 px-3.5 whitespace-nowrap"
+                      />
+                    ) : (
+                      <th key={col.id} className="py-3 px-3.5 whitespace-nowrap">
+                        {col.label}
+                      </th>
+                    )
+                  )}
+                  <th className="py-3 px-4 text-right whitespace-nowrap">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 text-xs">
-                {filteredExpedientes.map((exp) => {
-                  let custom: any = {};
-                  try {
-                    custom = exp.customFieldsJson ? JSON.parse(exp.customFieldsJson) : {};
-                  } catch {
-                    // ignore
-                  }
-
+                {paginatedExpedientes.map((exp) => {
+                  const custom = parseExpCustom(exp);
                   const deadline = getDeadlineStatus(exp.fechaVencimiento, exp.estado);
                   const persons = custom.evidencePersons || [];
                   const incompleteStatus = checkIsIncomplete(exp);
                   const isSelected = exp.id ? selectedCaseIds.includes(exp.id) : false;
+
+                  const renderCell = (colId: string) => {
+                    switch (colId) {
+                      case 'nroExpediente':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 whitespace-nowrap">
+                            <div className="flex flex-col gap-0.5">
+                              <span className="font-bold text-slate-900 dark:text-white font-mono tabular-nums text-sm">
+                                {custom.isFaltaOficio ? (
+                                  <span className="text-amber-600 dark:text-amber-400">
+                                    FO-{exp.nroExpediente}
+                                  </span>
+                                ) : (
+                                  `N° ${exp.nroExpediente}/${exp.anio}`
+                                )}
+                              </span>
+                              <div className="flex items-center gap-1 flex-wrap">
+                                {custom.isPPI && (
+                                  <span
+                                    className="inline-flex items-center gap-1 text-[10px] font-bold text-sky-800 dark:text-sky-300 bg-sky-100 dark:bg-sky-950/70 px-1.5 py-0.5 rounded border border-sky-300 dark:border-sky-700"
+                                    title={`PPI: ${custom.ppiJerarquia || ''} ${custom.ppiApellidoNombre || ''}`}
+                                  >
+                                    <ShieldAlert className="w-3 h-3 text-sky-600" />
+                                    <span>PPI</span>
+                                  </span>
+                                )}
+                                {incompleteStatus.isIncomplete && (
+                                  <span
+                                    className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-300"
+                                    title={incompleteStatus.reason}
+                                  >
+                                    <AlertTriangle className="w-3 h-3 text-amber-600" />
+                                    <span>Pendiente</span>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        );
+
+                      case 'fechaIngreso':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 whitespace-nowrap font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            {exp.fechaIngreso || '-'}
+                          </td>
+                        );
+
+                      case 'tipoOficio':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 whitespace-nowrap">
+                            <span className="font-medium text-slate-800 dark:text-slate-200">
+                              {exp.tipoOficio || '-'}
+                            </span>
+                          </td>
+                        );
+
+                      case 'oficioOrigen':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 whitespace-nowrap font-mono text-slate-700 dark:text-slate-300">
+                            <div>{custom.oficioOrigen || '-'}</div>
+                            {(custom.anioOficio || custom.letrasOficio) && (
+                              <div className="text-[10px] text-slate-400">
+                                {[custom.anioOficio, custom.letrasOficio].filter(Boolean).join(' · ')}
+                              </div>
+                            )}
+                          </td>
+                        );
+
+                      case 'tipoRequerimiento': {
+                        const sKey: InformeTecnicoSerie | null = getInformeTecnicoSerie(exp.tipoRequerimiento);
+                        const sMeta = sKey ? INFORME_TECNICO_SERIES[sKey] : null;
+                        return (
+                          <td key={colId} className="py-3 px-3.5 max-w-[220px]">
+                            <div className="font-semibold text-blue-700 dark:text-blue-400">
+                              {exp.tipoRequerimiento || '-'}
+                            </div>
+                            {custom.informeTecnicoNro && sKey && (
+                              <span
+                                className={`mt-1 inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded-md border font-mono text-[10px] font-bold ${
+                                  sMeta
+                                    ? sMeta.badgeClass
+                                    : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                                }`}
+                              >
+                                Inf. Téc. N° {custom.informeTecnicoNro}/{exp.anio}
+                              </span>
+                            )}
+                          </td>
+                        );
+                      }
+
+                      case 'caratula':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 max-w-xs">
+                            <div className="font-medium text-slate-900 dark:text-white line-clamp-2" title={exp.caratula}>
+                              {exp.caratula || <span className="text-slate-400 italic">-</span>}
+                            </div>
+                          </td>
+                        );
+
+                      case 'personas':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 max-w-[220px]">
+                            {persons.length > 0 ? (
+                              <div className="space-y-0.5">
+                                {persons.slice(0, 2).map((p: any, idx: number) => (
+                                  <div key={p.id || idx} className="text-[11px] text-slate-800 dark:text-slate-200 truncate">
+                                    <span className="font-medium">{p.fullName || 'S/N'}</span>
+                                    {p.dni && <span className="font-mono text-slate-500"> · {p.dni}</span>}
+                                  </div>
+                                ))}
+                                {persons.length > 2 && (
+                                  <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">
+                                    +{persons.length - 2} más
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">-</span>
+                            )}
+                          </td>
+                        );
+
+                      case 'personalAsignado':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 max-w-[180px] truncate text-slate-700 dark:text-slate-300" title={custom.personalACargo || exp.personalAsignado}>
+                            {custom.personalACargo || exp.personalAsignado || '-'}
+                          </td>
+                        );
+
+                      case 'dependenciaSolicitante':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 max-w-[190px] truncate text-slate-700 dark:text-slate-300" title={custom.dependenciaSolicitante || exp.dependenciaSolicitante}>
+                            {custom.dependenciaSolicitante || exp.dependenciaSolicitante || '-'}
+                          </td>
+                        );
+
+                      case 'juzgado':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 max-w-[220px] truncate text-slate-700 dark:text-slate-300" title={exp.juzgado}>
+                            {exp.juzgado || '-'}
+                          </td>
+                        );
+
+                      case 'elevacion':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 whitespace-nowrap">
+                            <div className="font-semibold text-slate-800 dark:text-slate-200">
+                              {custom.condicionElevacion || exp.estado || '-'}
+                            </div>
+                            {(exp.fechaElevacion || custom.horaElevacion || custom.personalRecibeAjeno || exp.personalRecibeAjeno) && (
+                              <div className="text-[10px] text-slate-500 font-mono">
+                                {[exp.fechaElevacion, custom.horaElevacion, custom.personalRecibeAjeno || exp.personalRecibeAjeno]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
+                          </td>
+                        );
+
+                      case 'vencimiento':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-lg border ${deadline.badgeClass}`}
+                            >
+                              <Clock className="w-3 h-3" />
+                              <span>{deadline.label}</span>
+                            </span>
+                            {exp.fechaVencimiento && (
+                              <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                                Vto: {exp.fechaVencimiento} ({exp.plazoDias || 10}d)
+                              </div>
+                            )}
+                          </td>
+                        );
+
+                      case 'adjuntos':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              {custom.imagenOficioUri ? (
+                                <button
+                                  onClick={() =>
+                                    setZoomAttachment({
+                                      src: custom.imagenOficioUri,
+                                      title: `Oficio Judicial - Expte N° ${exp.nroExpediente}/${exp.anio}`
+                                    })
+                                  }
+                                  className="p-1.5 text-emerald-600 hover:text-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 rounded-lg transition-colors"
+                                  title="Ver Oficio con Zoom"
+                                >
+                                  <Eye className="w-4 h-4" />
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">-</span>
+                              )}
+
+                              {custom.imagenReciboUri && (
+                                <button
+                                  onClick={() =>
+                                    setZoomAttachment({
+                                      src: custom.imagenReciboUri,
+                                      title: `Recibo de Elevación - Expte N° ${exp.nroExpediente}/${exp.anio}`
+                                    })
+                                  }
+                                  className="p-1.5 text-blue-600 hover:text-blue-800 bg-blue-50 dark:bg-blue-950/60 rounded-lg transition-colors"
+                                  title="Ver Recibo de Elevación con Zoom"
+                                >
+                                  <FileCheck className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        );
+
+                      case 'ppi':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 max-w-[200px]">
+                            {custom.isPPI ? (
+                              <div className="text-[11px]">
+                                <div className="font-bold text-sky-700 dark:text-sky-300">
+                                  {custom.ppiJerarquia} {custom.ppiApellidoNombre}
+                                </div>
+                                <div className="font-mono text-[10px] text-slate-500">
+                                  Plaza: {custom.ppiPlaza || '-'} {custom.ppiDni ? `· DNI ${custom.ppiDni}` : ''}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">No</span>
+                            )}
+                          </td>
+                        );
+
+                      case 'tareaRealizada':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 max-w-[180px] truncate text-slate-700 dark:text-slate-300">
+                            {custom.seHizoTareaRealizada ? (custom.resumenTareaRealizada || 'Sí') : 'No'}
+                          </td>
+                        );
+
+                      case 'prioridad':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 whitespace-nowrap">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                exp.prioridad === 'Muy Urgente'
+                                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                  : exp.prioridad === 'Urgente'
+                                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              {exp.prioridad || 'Normal'}
+                            </span>
+                          </td>
+                        );
+
+                      case 'observaciones':
+                        return (
+                          <td key={colId} className="py-3 px-3.5 max-w-xs truncate text-slate-600 dark:text-slate-400" title={exp.observaciones}>
+                            {exp.observaciones || '-'}
+                          </td>
+                        );
+
+                      default:
+                        return <td key={colId} className="py-3 px-3.5">-</td>;
+                    }
+                  };
 
                   return (
                     <tr
@@ -927,13 +1317,12 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
                         isSelected
                           ? 'bg-blue-50/80 dark:bg-blue-950/40'
                           : custom.isPPI
-                          ? 'bg-sky-50/60 dark:bg-sky-950/25 border-l-4 border-l-sky-500 hover:bg-sky-50 dark:hover:bg-sky-950/40'
+                          ? 'bg-sky-50/50 dark:bg-sky-950/20 hover:bg-sky-50 dark:hover:bg-sky-950/35'
                           : incompleteStatus.isIncomplete
-                          ? 'bg-amber-50/50 dark:bg-amber-950/20 hover:bg-amber-50 dark:hover:bg-amber-950/30'
+                          ? 'bg-amber-50/40 dark:bg-amber-950/15 hover:bg-amber-50 dark:hover:bg-amber-950/25'
                           : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                       }`}
                     >
-                      {/* Selection checkbox */}
                       {perms.canEdit && effectiveCanDelete && (
                         <td className="py-3 px-3 text-center">
                           <input
@@ -945,172 +1334,11 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
                         </td>
                       )}
 
-                      {/* Expediente N° & Alertas */}
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="flex flex-col">
-                          <span className="font-bold text-slate-900 dark:text-white font-mono text-sm">
-                            {custom.isFaltaOficio ? (
-                              <span className="text-amber-600 dark:text-amber-400 font-bold">
-                                FO-{exp.nroExpediente}
-                              </span>
-                            ) : (
-                              `N° ${exp.nroExpediente}/${exp.anio}`
-                            )}
-                          </span>
-                          <span className="text-[11px] text-slate-500 font-mono">
-                            {custom.oficioOrigen || exp.tipoOficio}
-                          </span>
-
-                          <div className="flex items-center gap-1 mt-1 flex-wrap">
-                            {custom.isPPI && (
-                              <span
-                                className="inline-flex items-center gap-1 text-[10px] font-bold text-sky-800 dark:text-sky-300 bg-sky-100 dark:bg-sky-950/70 px-1.5 py-0.5 rounded border border-sky-300 dark:border-sky-700"
-                                title={`Personal Policial Involucrado: ${custom.ppiJerarquia || ''} ${custom.ppiApellidoNombre || ''} (Plaza: ${custom.ppiPlaza || 'S/P'})`}
-                              >
-                                <ShieldAlert className="w-3 h-3 text-sky-600" />
-                                <span>PPI: {custom.ppiJerarquia ? `${custom.ppiJerarquia} ` : ''}{custom.ppiApellidoNombre || 'Sin asignar'} {custom.ppiPlaza ? `(${custom.ppiPlaza})` : ''}</span>
-                              </span>
-                            )}
-
-                            {/* Resaltado visual si faltan completar campos */}
-                            {incompleteStatus.isIncomplete && (
-                              <span
-                                className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.2 rounded border border-amber-300"
-                                title={incompleteStatus.reason}
-                              >
-                                <AlertTriangle className="w-3 h-3 text-amber-600" />
-                                <span>Faltan Campos</span>
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* Ingreso / Caratula */}
-                      <td className="py-3 px-4 max-w-xs">
-                        <div className="flex flex-col">
-                          <span className="text-[11px] text-slate-400 font-mono">
-                            Ingreso: {exp.fechaIngreso}
-                          </span>
-                          <span className="font-medium text-slate-900 dark:text-white line-clamp-2 mt-0.5">
-                            {exp.caratula}
-                          </span>
-                          {exp.personalAsignado && (
-                            <span className="text-[11px] text-slate-500">
-                              Instr: {exp.personalAsignado}
-                            </span>
-                          )}
-                          {incompleteStatus.isIncomplete && (
-                            <span className="text-[10px] text-amber-700 dark:text-amber-400 font-semibold mt-0.5">
-                              ⚠️ {incompleteStatus.reason}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Requerimiento & Evidencia (con nómina de personas) */}
-                      <td className="py-3 px-4 max-w-xs">
-                        <div className="flex flex-col gap-1">
-                          <span className="font-semibold text-blue-700 dark:text-blue-400">
-                            {exp.tipoRequerimiento}
-                          </span>
-                          {custom.informeTecnicoNro && getInformeTecnicoSerie(exp.tipoRequerimiento) && (() => {
-                            const sKey: InformeTecnicoSerie | null = getInformeTecnicoSerie(exp.tipoRequerimiento);
-                            const sMeta = sKey ? INFORME_TECNICO_SERIES[sKey] : null;
-                            return (
-                              <span
-                                className={`inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded-md border font-mono text-[10px] font-bold ${
-                                  sMeta
-                                    ? sMeta.badgeClass
-                                    : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
-                                }`}
-                                title={sMeta ? `Serie: ${sMeta.label}` : 'Informe Técnico'}
-                              >
-                                Inf. Téc. N° {custom.informeTecnicoNro}/{exp.anio}
-                                {sMeta ? ` (${sMeta.shortLabel})` : ''}
-                              </span>
-                            );
-                          })()}
-                          {persons.length > 0 ? (
-                            <div className="space-y-0.5">
-                              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md inline-block">
-                                {persons.length} {persons.length === 1 ? 'persona vinculada' : 'personas vinculadas'}
-                              </span>
-                              <div className="text-[10px] text-slate-500 truncate" title={persons.map((p: any) => `${p.fullName} (${p.dni || 'S/DNI'})`).join(' • ')}>
-                                {persons.map((p: any) => p.fullName).join(', ')}
-                              </div>
-                            </div>
-                          ) : (
-                            <span className="text-[11px] text-slate-400 italic">
-                              Sin personas cargadas
-                            </span>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Juzgado */}
-                      <td className="py-3 px-4 text-slate-700 dark:text-slate-300">
-                        <div className="max-w-xs truncate" title={exp.juzgado}>
-                          {exp.juzgado || <span className="text-slate-400 italic">Sin juzgado</span>}
-                        </div>
-                        {exp.dependenciaSolicitante && (
-                          <div className="text-[10px] text-slate-400 truncate">
-                            Dep: {exp.dependenciaSolicitante}
-                          </div>
-                        )}
-                      </td>
-
-                      {/* Semáforo Vencimiento */}
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-lg border ${deadline.badgeClass}`}
-                        >
-                          <Clock className="w-3 h-3" />
-                          <span>{deadline.label}</span>
-                        </span>
-                      </td>
-
-                      {/* Adjuntos con Zoom Modal */}
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
-                          {custom.imagenOficioUri ? (
-                            <button
-                              onClick={() =>
-                                setZoomAttachment({
-                                  src: custom.imagenOficioUri,
-                                  title: `Oficio Judicial - Expte N° ${exp.nroExpediente}/${exp.anio}`
-                                })
-                              }
-                              className="p-1.5 text-emerald-600 hover:text-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 rounded-lg transition-colors"
-                              title="Ver Oficio con Zoom"
-                            >
-                              <Eye className="w-4 h-4" />
-                            </button>
-                          ) : (
-                            <span className="text-[11px] text-slate-400">-</span>
-                          )}
-
-                          {custom.imagenReciboUri && (
-                            <button
-                              onClick={() =>
-                                setZoomAttachment({
-                                  src: custom.imagenReciboUri,
-                                  title: `Recibo de Elevación - Expte N° ${exp.nroExpediente}/${exp.anio}`
-                                })
-                              }
-                              className="p-1.5 text-blue-600 hover:text-blue-800 bg-blue-50 dark:bg-blue-950/60 rounded-lg transition-colors"
-                              title="Ver Recibo de Elevación con Zoom"
-                            >
-                              <FileCheck className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
+                      {tablePrefs.visibleColumns.map((col) => renderCell(col.id))}
 
                       {/* Acciones */}
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
-                          {/* Recepcionar Oficio Modal button for Falta de Oficio */}
                           {custom.isFaltaOficio && perms.canEdit && (
                             <button
                               onClick={() => setReceivingExpediente(exp)}
@@ -1157,12 +1385,20 @@ export const ExpedientesModule: React.FC<ExpedientesModuleProps> = ({
                         </div>
                       </td>
                     </tr>
-
                   );
                 })}
               </tbody>
             </table>
           </div>
+          <TablePagination
+            totalItems={sortedExpedientes.length}
+            currentPage={tablePrefs.currentPage}
+            pageSize={tablePrefs.pageSize}
+            onPageChange={tablePrefs.setCurrentPage}
+            onPageSizeChange={tablePrefs.setPageSize}
+            itemLabel="expedientes"
+          />
+          </>
         )}
       </div>
 

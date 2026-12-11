@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Car,
   Plus,
@@ -21,9 +21,34 @@ import { MovilFormModal } from './MovilFormModal';
 import { ReparacionesModal } from './ReparacionesModal';
 import { MovilPdfModal } from './MovilPdfModal';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { TablePagination } from '../common/TablePagination';
+import { TableColumnManager, SortableHeader } from '../common/TableColumnManager';
+import {
+  useTablePreferences,
+  TableColumnDef,
+  parseDdmmyyyyTimestamp,
+  compareStringsNatural,
+  paginateList
+} from '../../hooks/useTablePreferences';
 import { exportIndividualJson } from '../../utils/sgpBackupZip';
 import { sgpManager } from '../../db/dexieDb';
 import { usePermissions } from '../../context/PermissionsContext';
+
+const MOVIL_COLUMNS: TableColumnDef[] = [
+  { id: 'identificador', label: 'Móvil', sortable: true },
+  { id: 'dominio', label: 'Dominio', sortable: true },
+  { id: 'marcaModelo', label: 'Marca y Modelo', sortable: true },
+  { id: 'tipo', label: 'Tipo', sortable: true, defaultVisible: false },
+  { id: 'kmActual', label: 'Km Odómetro', sortable: true },
+  { id: 'service', label: 'Estado Service', sortable: true },
+  { id: 'vencimientoRto', label: 'Venc. RTO', sortable: true },
+  { id: 'seguro', label: 'Seguro / Venc.', sortable: true },
+  { id: 'numeroPoliza', label: 'N° Póliza', sortable: true, defaultVisible: false },
+  { id: 'chasis', label: 'N° Chasis', sortable: true, defaultVisible: false },
+  { id: 'motor', label: 'N° Motor', sortable: true, defaultVisible: false },
+  { id: 'observaciones', label: 'Observaciones', sortable: true, defaultVisible: false },
+  { id: 'condicion', label: 'Condición', sortable: true }
+];
 
 interface MovilesModuleProps {
   moviles: Movil[];
@@ -53,8 +78,8 @@ export const MovilesModule: React.FC<MovilesModuleProps> = ({
   const [filterCondicion, setFilterCondicion] = useState('');
   const [filterTipo, setFilterTipo] = useState('');
   const [filterServiceStatus, setFilterServiceStatus] = useState<'TODOS' | 'VENCIDOS' | 'ALERTA' | 'OK'>('TODOS');
-  const [sortField, setSortField] = useState<'identificador' | 'kmActual' | 'dominio'>('identificador');
-  const [sortAsc, setSortAsc] = useState(true);
+
+  const tablePrefs = useTablePreferences('moviles', MOVIL_COLUMNS, 'identificador', true);
 
   // Modals
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -121,8 +146,12 @@ export const MovilesModule: React.FC<MovilesModuleProps> = ({
   };
 
   // Filtered & Sorted Moviles
+  useEffect(() => {
+    tablePrefs.setCurrentPage(1);
+  }, [searchTerm, filterCondicion, filterTipo, filterServiceStatus, viewMode]);
+
   const processedMoviles = useMemo(() => {
-    let list = moviles.filter((m) => {
+    const list = moviles.filter((m) => {
       if (filterCondicion && m.condicion !== filterCondicion) return false;
       if (filterTipo && m.tipo !== filterTipo) return false;
       if (filterServiceStatus !== 'TODOS') {
@@ -136,25 +165,53 @@ export const MovilesModule: React.FC<MovilesModuleProps> = ({
         const idMatch = m.identificador.toLowerCase().includes(q);
         const domMatch = m.dominio.toLowerCase().includes(q);
         const marcaMatch = `${m.marca} ${m.modelo}`.toLowerCase().includes(q);
-        return idMatch || domMatch || marcaMatch;
+        const polizaMatch = (m.numeroPoliza || '').toLowerCase().includes(q);
+        return idMatch || domMatch || marcaMatch || polizaMatch;
       }
       return true;
     });
 
+    const dir = tablePrefs.sortAsc ? 1 : -1;
     list.sort((a, b) => {
-      let valA: any = a[sortField];
-      let valB: any = b[sortField];
-      if (sortField === 'kmActual') {
-        valA = parseInt(valA, 10) || 0;
-        valB = parseInt(valB, 10) || 0;
+      switch (tablePrefs.sortField) {
+        case 'identificador':
+          return compareStringsNatural(a.identificador, b.identificador) * dir;
+        case 'dominio':
+          return compareStringsNatural(a.dominio, b.dominio) * dir;
+        case 'marcaModelo':
+          return compareStringsNatural(`${a.marca} ${a.modelo}`, `${b.marca} ${b.modelo}`) * dir;
+        case 'tipo':
+          return compareStringsNatural(a.tipo, b.tipo) * dir;
+        case 'kmActual':
+          return ((parseInt(a.kmActual, 10) || 0) - (parseInt(b.kmActual, 10) || 0)) * dir;
+        case 'service':
+          return (getServiceStatus(a).diff - getServiceStatus(b).diff) * dir;
+        case 'vencimientoRto':
+          return (parseDdmmyyyyTimestamp(a.vencimientoRto) - parseDdmmyyyyTimestamp(b.vencimientoRto)) * dir;
+        case 'seguro':
+          return (parseDdmmyyyyTimestamp(a.vencimientoSeguro) - parseDdmmyyyyTimestamp(b.vencimientoSeguro)) * dir;
+        case 'numeroPoliza':
+          return compareStringsNatural(a.numeroPoliza, b.numeroPoliza) * dir;
+        case 'chasis':
+          return compareStringsNatural(a.chasis, b.chasis) * dir;
+        case 'motor':
+          return compareStringsNatural(a.motor, b.motor) * dir;
+        case 'observaciones':
+          return compareStringsNatural(a.observaciones, b.observaciones) * dir;
+        case 'condicion':
+          return compareStringsNatural(a.condicion, b.condicion) * dir;
+        default:
+          return 0;
       }
-      if (valA < valB) return sortAsc ? -1 : 1;
-      if (valA > valB) return sortAsc ? 1 : -1;
-      return 0;
     });
 
     return list;
-  }, [moviles, filterCondicion, filterTipo, filterServiceStatus, searchTerm, sortField, sortAsc]);
+  }, [moviles, filterCondicion, filterTipo, filterServiceStatus, searchTerm, tablePrefs.sortField, tablePrefs.sortAsc]);
+
+  const paginatedMoviles = useMemo(
+    () => paginateList(processedMoviles, tablePrefs.currentPage, tablePrefs.pageSize),
+    [processedMoviles, tablePrefs.currentPage, tablePrefs.pageSize]
+  );
 
   // Actions
   const handleSaveMovil = async (movil: Movil) => {
@@ -280,10 +337,24 @@ export const MovilesModule: React.FC<MovilesModuleProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="text-slate-400 text-xs">
-              Mostrando <strong className="text-slate-700 dark:text-slate-200 font-mono">{processedMoviles.length}</strong> de <span className="font-mono">{moviles.length}</span> móviles
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="text-slate-400 text-xs tabular-nums">
+              Mostrando <strong className="text-slate-700 dark:text-slate-200 font-mono">{viewMode === 'byStatus' ? processedMoviles.length : paginatedMoviles.length}</strong> de <span className="font-mono">{processedMoviles.length}</span> móviles
             </span>
+
+            {viewMode === 'detailed' && (
+              <TableColumnManager
+                orderedColumns={tablePrefs.orderedColumns}
+                hiddenColumns={tablePrefs.hiddenColumns}
+                onToggleVisibility={tablePrefs.toggleColumnVisibility}
+                onMoveColumn={tablePrefs.moveColumn}
+                onReorderColumns={tablePrefs.reorderColumns}
+                onReset={tablePrefs.resetPreferences}
+                sortField={tablePrefs.sortField}
+                sortAsc={tablePrefs.sortAsc}
+                onSortChange={tablePrefs.toggleSort}
+              />
+            )}
 
             {/* View Switcher: 4 View Modes */}
             <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
@@ -385,13 +456,18 @@ export const MovilesModule: React.FC<MovilesModuleProps> = ({
 
             <div className="sm:col-span-2">
               <select
-                value={sortField}
-                onChange={(e) => setSortField(e.target.value as any)}
+                value={tablePrefs.sortField}
+                onChange={(e) => {
+                  const f = e.target.value;
+                  if (f !== tablePrefs.sortField) tablePrefs.toggleSort(f);
+                }}
                 className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-900 dark:text-white font-medium"
               >
                 <option value="identificador">Ordenar por Móvil</option>
                 <option value="kmActual">Ordenar por Kilometraje</option>
                 <option value="dominio">Ordenar por Patente</option>
+                <option value="service">Ordenar por Service</option>
+                <option value="condicion">Ordenar por Condición</option>
               </select>
             </div>
           </div>
@@ -400,8 +476,9 @@ export const MovilesModule: React.FC<MovilesModuleProps> = ({
 
       {/* RENDER VIEWS */}
       {viewMode === 'cards' && (
+        <div className="space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {processedMoviles.map((movil) => {
+          {paginatedMoviles.map((movil) => {
             const service = getServiceStatus(movil);
             const movilRepairs = reparaciones.filter((r) => r.movilId === movil.id);
 
@@ -534,12 +611,26 @@ export const MovilesModule: React.FC<MovilesModuleProps> = ({
             );
           })}
         </div>
+        {processedMoviles.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+            <TablePagination
+              totalItems={processedMoviles.length}
+              currentPage={tablePrefs.currentPage}
+              pageSize={tablePrefs.pageSize}
+              onPageChange={tablePrefs.setCurrentPage}
+              onPageSizeChange={tablePrefs.setPageSize}
+              itemLabel="móviles"
+            />
+          </div>
+        )}
+        </div>
       )}
 
       {/* 2. Compact List View */}
       {viewMode === 'compact' && (
+        <div className="space-y-3">
         <div className="space-y-2">
-          {processedMoviles.map((movil) => {
+          {paginatedMoviles.map((movil) => {
             const service = getServiceStatus(movil);
             return (
               <div
@@ -559,7 +650,7 @@ export const MovilesModule: React.FC<MovilesModuleProps> = ({
                 </div>
 
                 <div className="flex items-center gap-4">
-                  <span className="text-xs font-mono font-bold">{parseInt(movil.kmActual, 10).toLocaleString('es-AR')} Km</span>
+                  <span className="text-xs font-mono tabular-nums font-bold">{parseInt(movil.kmActual, 10).toLocaleString('es-AR')} Km</span>
                   <span className={`px-2 py-0.5 text-xs rounded font-mono ${service.badgeClass}`}>
                     {service.label}
                   </span>
@@ -579,82 +670,136 @@ export const MovilesModule: React.FC<MovilesModuleProps> = ({
             );
           })}
         </div>
+        {processedMoviles.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+            <TablePagination
+              totalItems={processedMoviles.length}
+              currentPage={tablePrefs.currentPage}
+              pageSize={tablePrefs.pageSize}
+              onPageChange={tablePrefs.setCurrentPage}
+              onPageSizeChange={tablePrefs.setPageSize}
+              itemLabel="móviles"
+            />
+          </div>
+        )}
+        </div>
       )}
 
-      {/* 3. Detailed Table with sortable columns */}
+      {/* 3. Detailed Table with sortable & reorderable columns */}
       {viewMode === 'detailed' && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-500 font-bold uppercase tracking-wider text-[11px]">
-                  <th
-                    className="py-3 px-3 cursor-pointer"
-                    onClick={() => {
-                      setSortField('identificador');
-                      setSortAsc(!sortAsc);
-                    }}
-                  >
-                    <div className="flex items-center gap-1">
-                      <span>Móvil</span>
-                      <ArrowUpDown className="w-3 h-3" />
-                    </div>
-                  </th>
-                  <th
-                    className="py-3 px-3 cursor-pointer"
-                    onClick={() => {
-                      setSortField('dominio');
-                      setSortAsc(!sortAsc);
-                    }}
-                  >
-                    <div className="flex items-center gap-1">
-                      <span>Dominio</span>
-                      <ArrowUpDown className="w-3 h-3" />
-                    </div>
-                  </th>
-                  <th className="py-3 px-3">Marca y Modelo</th>
-                  <th
-                    className="py-3 px-3 cursor-pointer"
-                    onClick={() => {
-                      setSortField('kmActual');
-                      setSortAsc(!sortAsc);
-                    }}
-                  >
-                    <div className="flex items-center gap-1">
-                      <span>Km Odómetro</span>
-                      <ArrowUpDown className="w-3 h-3" />
-                    </div>
-                  </th>
-                  <th className="py-3 px-3">Estado Service</th>
-                  <th className="py-3 px-3">Venc. RTO</th>
-                  <th className="py-3 px-3">Seguro</th>
-                  <th className="py-3 px-3">Condición</th>
-                  <th className="py-3 px-3 text-right">Acciones</th>
+                  {tablePrefs.visibleColumns.map((col) => (
+                    <SortableHeader
+                      key={col.id}
+                      label={col.label}
+                      field={col.id}
+                      currentSortField={tablePrefs.sortField}
+                      sortAsc={tablePrefs.sortAsc}
+                      onSort={tablePrefs.toggleSort}
+                      className="py-3 px-3 whitespace-nowrap"
+                    />
+                  ))}
+                  <th className="py-3 px-3 text-right whitespace-nowrap">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                {processedMoviles.map((movil) => {
+                {paginatedMoviles.map((movil) => {
                   const service = getServiceStatus(movil);
+
+                  const renderCell = (colId: string) => {
+                    switch (colId) {
+                      case 'identificador':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                            {movil.identificador}
+                          </td>
+                        );
+                      case 'dominio':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-mono whitespace-nowrap">
+                            {movil.dominio}
+                          </td>
+                        );
+                      case 'marcaModelo':
+                        return (
+                          <td key={colId} className="py-2.5 px-3">
+                            {movil.marca} {movil.modelo}
+                          </td>
+                        );
+                      case 'tipo':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 whitespace-nowrap">
+                            {movil.tipo || '-'}
+                          </td>
+                        );
+                      case 'kmActual':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-mono tabular-nums font-bold whitespace-nowrap">
+                            {parseInt(movil.kmActual, 10).toLocaleString('es-AR')} Km
+                          </td>
+                        );
+                      case 'service':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 whitespace-nowrap">
+                            <span className={`px-2 py-0.5 rounded text-[11px] font-mono ${service.badgeClass}`}>
+                              {service.label}
+                            </span>
+                          </td>
+                        );
+                      case 'vencimientoRto':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
+                            {movil.vencimientoRto || '-'}
+                          </td>
+                        );
+                      case 'seguro':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 whitespace-nowrap">
+                            <span className="font-mono tabular-nums text-[11px]">{movil.companiaSeguro} ({movil.vencimientoSeguro || '-'})</span>
+                          </td>
+                        );
+                      case 'numeroPoliza':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-mono whitespace-nowrap">
+                            {movil.numeroPoliza || '-'}
+                          </td>
+                        );
+                      case 'chasis':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap">
+                            {movil.chasis || '-'}
+                          </td>
+                        );
+                      case 'motor':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap">
+                            {movil.motor || '-'}
+                          </td>
+                        );
+                      case 'observaciones':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 text-slate-500 max-w-xs truncate" title={movil.observaciones || '-'}>
+                            {movil.observaciones || '-'}
+                          </td>
+                        );
+                      case 'condicion':
+                        return (
+                          <td key={colId} className="py-2.5 px-3 font-semibold whitespace-nowrap">
+                            {movil.condicion}
+                          </td>
+                        );
+                      default:
+                        return <td key={colId} className="py-2.5 px-3">-</td>;
+                    }
+                  };
+
                   return (
                     <tr key={movil.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                      <td className="py-2.5 px-3 font-mono font-bold text-slate-900 dark:text-white">
-                        {movil.identificador}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono">{movil.dominio}</td>
-                      <td className="py-2.5 px-3">{movil.marca} {movil.modelo}</td>
-                      <td className="py-2.5 px-3 font-mono font-bold">
-                        {parseInt(movil.kmActual, 10).toLocaleString('es-AR')} Km
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <span className={`px-2 py-0.5 rounded text-[11px] font-mono ${service.badgeClass}`}>
-                          {service.label}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 font-mono">{movil.vencimientoRto || '-'}</td>
-                      <td className="py-2.5 px-3">
-                        <span className="font-mono text-[11px]">{movil.companiaSeguro} ({movil.vencimientoSeguro || '-'})</span>
-                      </td>
-                      <td className="py-2.5 px-3 font-semibold">{movil.condicion}</td>
+                      {tablePrefs.visibleColumns.map((col) => renderCell(col.id))}
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         <button
                           onClick={() => setSelectedForRepairs(movil)}
@@ -696,6 +841,20 @@ export const MovilesModule: React.FC<MovilesModuleProps> = ({
               </tbody>
             </table>
           </div>
+          {processedMoviles.length === 0 ? (
+            <div className="py-12 text-center text-slate-400 text-xs italic">
+              No se encontraron móviles con los filtros aplicados.
+            </div>
+          ) : (
+            <TablePagination
+              totalItems={processedMoviles.length}
+              currentPage={tablePrefs.currentPage}
+              pageSize={tablePrefs.pageSize}
+              onPageChange={tablePrefs.setCurrentPage}
+              onPageSizeChange={tablePrefs.setPageSize}
+              itemLabel="móviles"
+            />
+          )}
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Users,
   Search,
@@ -20,8 +20,28 @@ import {
 import { PersonaInvestigada, Expediente, DenunciaRegistro } from '../../types/sgp';
 import { db, sgpManager } from '../../db/dexieDb';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { TablePagination } from '../common/TablePagination';
+import { TableColumnManager, SortableHeader } from '../common/TableColumnManager';
+import {
+  useTablePreferences,
+  TableColumnDef,
+  parseDdmmyyyyTimestamp,
+  compareStringsNatural,
+  paginateList
+} from '../../hooks/useTablePreferences';
 import { exportIndividualJson } from '../../utils/sgpBackupZip';
 import { usePermissions } from '../../context/PermissionsContext';
+
+const PERSONA_COLUMNS: TableColumnDef[] = [
+  { id: 'dni', label: 'D.N.I.', sortable: true },
+  { id: 'apellidoNombre', label: 'Apellido y Nombre', sortable: true },
+  { id: 'expedientesVinculados', label: 'Expedientes / Evidencias', sortable: true },
+  { id: 'fechaRegistro', label: 'Fecha Registro', sortable: true },
+  { id: 'rolEnDenuncia', label: 'Rol Procesal', sortable: true, defaultVisible: false },
+  { id: 'ocupacion', label: 'Ocupación', sortable: true, defaultVisible: false },
+  { id: 'domicilio', label: 'Domicilio', sortable: true, defaultVisible: false },
+  { id: 'observaciones', label: 'Observaciones / Detalles', sortable: true }
+];
 
 interface PersonasModuleProps {
   personas?: PersonaInvestigada[];
@@ -259,6 +279,46 @@ export const PersonasModule: React.FC<PersonasModuleProps> = ({
     });
   }, [unifiedPersonas, filterScope, filterVinculacion, delegacionId, searchTerm]);
 
+  const tablePrefs = useTablePreferences('personas', PERSONA_COLUMNS, 'apellidoNombre', true);
+
+  useEffect(() => {
+    tablePrefs.setCurrentPage(1);
+  }, [searchTerm, filterScope, filterVinculacion]);
+
+  const sortedPersonas = useMemo(() => {
+    const dir = tablePrefs.sortAsc ? 1 : -1;
+    return [...filteredPersonas].sort((a, b) => {
+      switch (tablePrefs.sortField) {
+        case 'dni':
+          return compareStringsNatural(a.dni, b.dni) * dir;
+        case 'apellidoNombre':
+          return compareStringsNatural(a.apellidoNombre, b.apellidoNombre) * dir;
+        case 'expedientesVinculados': {
+          const expsA = parseExpedientes(a.expedientesVinculados).join(', ');
+          const expsB = parseExpedientes(b.expedientesVinculados).join(', ');
+          return compareStringsNatural(expsA, expsB) * dir;
+        }
+        case 'fechaRegistro':
+          return (parseDdmmyyyyTimestamp(a.fechaRegistro) - parseDdmmyyyyTimestamp(b.fechaRegistro)) * dir;
+        case 'rolEnDenuncia':
+          return compareStringsNatural(a.rolEnDenuncia, b.rolEnDenuncia) * dir;
+        case 'ocupacion':
+          return compareStringsNatural(a.ocupacion, b.ocupacion) * dir;
+        case 'domicilio':
+          return compareStringsNatural(a.domicilio, b.domicilio) * dir;
+        case 'observaciones':
+          return compareStringsNatural(a.observaciones, b.observaciones) * dir;
+        default:
+          return 0;
+      }
+    });
+  }, [filteredPersonas, tablePrefs.sortField, tablePrefs.sortAsc]);
+
+  const paginatedPersonas = useMemo(
+    () => paginateList(sortedPersonas, tablePrefs.currentPage, tablePrefs.pageSize),
+    [sortedPersonas, tablePrefs.currentPage, tablePrefs.pageSize]
+  );
+
   const handleOpenNew = () => {
     if (!perms.canCreate) return;
     setEditingPersona(null);
@@ -459,8 +519,22 @@ export const PersonasModule: React.FC<PersonasModuleProps> = ({
             )}
           </div>
 
-          <div className="text-slate-400 text-xs">
-            Mostrando <strong className="text-slate-700 dark:text-slate-200 font-mono">{filteredPersonas.length}</strong> de <span className="font-mono">{unifiedPersonas.length}</span> personas registradas
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="text-slate-400 text-xs tabular-nums">
+              Mostrando <strong className="text-slate-700 dark:text-slate-200 font-mono">{paginatedPersonas.length}</strong> de <span className="font-mono">{sortedPersonas.length}</span> personas registradas
+            </div>
+
+            <TableColumnManager
+              orderedColumns={tablePrefs.orderedColumns}
+              hiddenColumns={tablePrefs.hiddenColumns}
+              onToggleVisibility={tablePrefs.toggleColumnVisibility}
+              onMoveColumn={tablePrefs.moveColumn}
+              onReorderColumns={tablePrefs.reorderColumns}
+              onReset={tablePrefs.resetPreferences}
+              sortField={tablePrefs.sortField}
+              sortAsc={tablePrefs.sortAsc}
+              onSortChange={tablePrefs.toggleSort}
+            />
           </div>
         </div>
 
@@ -509,72 +583,117 @@ export const PersonasModule: React.FC<PersonasModuleProps> = ({
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-500 font-bold uppercase tracking-wider text-[11px]">
-                <th className="py-3 px-4">D.N.I.</th>
-                <th className="py-3 px-4">Apellido y Nombre</th>
-                <th className="py-3 px-4">Expedientes / Evidencias Vinculadas</th>
-                <th className="py-3 px-4">Fecha Registro</th>
-                <th className="py-3 px-4">Observaciones / Rol Procesal</th>
-                <th className="py-3 px-4 text-right">Acciones</th>
+                {tablePrefs.visibleColumns.map((col) => (
+                  <SortableHeader
+                    key={col.id}
+                    label={col.label}
+                    field={col.id}
+                    currentSortField={tablePrefs.sortField}
+                    sortAsc={tablePrefs.sortAsc}
+                    onSort={tablePrefs.toggleSort}
+                    className="py-3 px-4 whitespace-nowrap"
+                  />
+                ))}
+                <th className="py-3 px-4 text-right whitespace-nowrap">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-              {filteredPersonas.map((p, idx) => {
+              {paginatedPersonas.map((p, idx) => {
                 const exps = parseExpedientes(p.expedientesVinculados);
+
+                const renderCell = (colId: string) => {
+                  switch (colId) {
+                    case 'dni':
+                      return (
+                        <td key={colId} className="py-3 px-4 font-mono tabular-nums font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                          {p.dni}
+                        </td>
+                      );
+                    case 'apellidoNombre':
+                      return (
+                        <td key={colId} className="py-3 px-4 font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <span>{p.apellidoNombre}</span>
+                            {!p.id && (
+                              <span className={`text-[10px] font-semibold ${
+                                p.origenDenuncia ? 'text-indigo-600 dark:text-indigo-400' : 'text-sky-600 dark:text-sky-400'
+                              }`}>
+                                · {p.origenDenuncia ? 'En Denuncia' : 'Evidencia'}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                      );
+                    case 'expedientesVinculados':
+                      return (
+                        <td key={colId} className="py-3 px-4">
+                          {exps.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {exps.map((exp, i) => {
+                                const isDenunciaRef = exp.startsWith('Sum. Prev.') || exp.startsWith('Expte. Jud.');
+                                return (
+                                  <button
+                                    key={i}
+                                    type="button"
+                                    onClick={() => onNavigate && onNavigate(isDenunciaRef ? 'denuncias' : 'expedientes')}
+                                    className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 font-mono text-[10px] font-bold hover:bg-blue-100 dark:hover:bg-blue-900 transition-colors"
+                                    title={isDenunciaRef ? 'Ver en Denuncias y Expedientes' : 'Ver expediente judicial'}
+                                  >
+                                    {exp}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400 font-mono text-[11px]">Sin vincular</span>
+                          )}
+                        </td>
+                      );
+                    case 'fechaRegistro':
+                      return (
+                        <td key={colId} className="py-3 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                          {p.fechaRegistro || '-'}
+                        </td>
+                      );
+                    case 'rolEnDenuncia':
+                      return (
+                        <td key={colId} className="py-3 px-4 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                          {p.rolEnDenuncia || '-'}
+                        </td>
+                      );
+                    case 'ocupacion':
+                      return (
+                        <td key={colId} className="py-3 px-4 text-slate-600 dark:text-slate-300">
+                          {p.ocupacion || '-'}
+                        </td>
+                      );
+                    case 'domicilio':
+                      return (
+                        <td key={colId} className="py-3 px-4 text-slate-600 dark:text-slate-300 max-w-xs truncate" title={p.domicilio || '-'}>
+                          {p.domicilio || '-'}
+                        </td>
+                      );
+                    case 'observaciones':
+                      return (
+                        <td key={colId} className="py-3 px-4 text-slate-600 dark:text-slate-400 max-w-xs">
+                          <div className="truncate" title={p.observaciones || '-'}>
+                            {p.observaciones || '-'}
+                          </div>
+                          {(p.ocupacion || p.domicilio) && (
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                              {[p.ocupacion, p.domicilio].filter(Boolean).join(' · ')}
+                            </div>
+                          )}
+                        </td>
+                      );
+                    default:
+                      return <td key={colId} className="py-3 px-4">-</td>;
+                  }
+                };
 
                 return (
                   <tr key={p.id ? `db-${p.id}` : `ev-${p.dni}-${idx}`} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                    <td className="py-3 px-4 font-mono font-bold text-blue-600 dark:text-blue-400">
-                      {p.dni}
-                    </td>
-                    <td className="py-3 px-4 font-bold text-slate-900 dark:text-white">
-                      <div className="flex items-center gap-2">
-                        <span>{p.apellidoNombre}</span>
-                        {!p.id && (
-                          <span className={`text-[9px] px-1.5 py-0.2 rounded font-semibold border ${
-                            p.origenDenuncia
-                              ? 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-800'
-                              : 'bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-300 dark:border-sky-800'
-                          }`}>
-                            {p.origenDenuncia ? 'En Denuncia' : 'Evidencia en Caso'}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      {exps.length > 0 ? (
-                        <div className="flex flex-wrap gap-1">
-                          {exps.map((exp, i) => {
-                            const isDenunciaRef = exp.startsWith('Sum. Prev.') || exp.startsWith('Expte. Jud.');
-                            return (
-                              <button
-                                key={i}
-                                type="button"
-                                onClick={() => onNavigate && onNavigate(isDenunciaRef ? 'denuncias' : 'expedientes')}
-                                className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 font-mono text-[10px] font-bold hover:bg-blue-100 dark:hover:bg-blue-900 transition-colors"
-                                title={isDenunciaRef ? 'Ver en Denuncias y Expedientes' : 'Ver expediente judicial'}
-                              >
-                                {exp}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <span className="text-slate-400 font-mono text-[11px]">Sin vincular</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-slate-500">
-                      {p.fechaRegistro || '-'}
-                    </td>
-                    <td className="py-3 px-4 text-slate-600 dark:text-slate-400 max-w-xs">
-                      <div className="truncate" title={p.observaciones || '-'}>
-                        {p.observaciones || '-'}
-                      </div>
-                      {(p.ocupacion || p.domicilio) && (
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                          {[p.ocupacion, p.domicilio].filter(Boolean).join(' · ')}
-                        </div>
-                      )}
-                    </td>
+                    {tablePrefs.visibleColumns.map((col) => renderCell(col.id))}
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       {(p.id ? perms.canEdit : perms.canCreate) && (
                         <button
@@ -606,10 +725,19 @@ export const PersonasModule: React.FC<PersonasModuleProps> = ({
           </table>
         </div>
 
-        {filteredPersonas.length === 0 && (
+        {sortedPersonas.length === 0 ? (
           <div className="py-12 text-center text-slate-400 text-xs italic">
             No se encontraron personas registradas en la base de datos de evidencias.
           </div>
+        ) : (
+          <TablePagination
+            totalItems={sortedPersonas.length}
+            currentPage={tablePrefs.currentPage}
+            pageSize={tablePrefs.pageSize}
+            onPageChange={tablePrefs.setCurrentPage}
+            onPageSizeChange={tablePrefs.setPageSize}
+            itemLabel="personas"
+          />
         )}
       </div>
 

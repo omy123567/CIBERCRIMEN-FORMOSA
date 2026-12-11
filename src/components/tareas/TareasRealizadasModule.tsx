@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   ClipboardCheck,
   FileText,
@@ -40,7 +40,26 @@ import {
   TareasReportStats
 } from '../../utils/sgpPdfGenerator';
 import { PdfPreviewModal } from '../common/PdfPreviewModal';
+import { TablePagination } from '../common/TablePagination';
+import { TableColumnManager, SortableHeader } from '../common/TableColumnManager';
+import {
+  useTablePreferences,
+  TableColumnDef,
+  compareStringsNatural,
+  paginateList
+} from '../../hooks/useTablePreferences';
 import { usePermissions } from '../../context/PermissionsContext';
+
+const TAREA_COLUMNS: TableColumnDef[] = [
+  { id: 'fecha', label: 'Fecha', sortable: true },
+  { id: 'categoria', label: 'Categoría', sortable: true },
+  { id: 'tipo', label: 'Tipo de Requerimiento / Tema', sortable: true },
+  { id: 'titulo', label: 'Causa / Carátula / Institución', sortable: true },
+  { id: 'descripcion', label: 'Descripción / Tarea', sortable: true, defaultVisible: false },
+  { id: 'personal', label: 'Efectivo Responsable', sortable: true },
+  { id: 'organismo', label: 'Destino / Juzgado / Localidad', sortable: true },
+  { id: 'magnitud', label: 'Magnitud / Estado', sortable: true }
+];
 
 export interface OperationalTask {
   id: string;
@@ -181,33 +200,30 @@ export const TareasRealizadasModule: React.FC<TareasRealizadasModuleProps> = ({
     setDragOverKpi(null);
   };
 
-  // Customizable Columns for Reports & Table
+  // Customizable Columns for Reports & Table via useTablePreferences
   const [isColumnModalOpen, setIsColumnModalOpen] = useState(false);
-  const [visibleColumns, setVisibleColumns] = useState<Record<string, boolean>>({
-    fecha: true,
-    categoria: true,
-    tipo: true,
-    titulo: true,
-    descripcion: true,
-    personal: true,
-    organismo: true,
-    magnitud: true
-  });
+  const tablePrefs = useTablePreferences('tareas', TAREA_COLUMNS, 'fecha', false);
+
+  const visibleColumns = useMemo(() => {
+    const map: Record<string, boolean> = {};
+    TAREA_COLUMNS.forEach((c) => {
+      map[c.id] = !tablePrefs.hiddenColumns.includes(c.id);
+    });
+    return map;
+  }, [tablePrefs.hiddenColumns]);
 
   const toggleColumn = (key: string) => {
-    setVisibleColumns((prev) => ({ ...prev, [key]: !prev[key] }));
+    tablePrefs.toggleColumnVisibility(key);
   };
 
   const setAllColumns = (val: boolean) => {
-    setVisibleColumns({
-      fecha: val,
-      categoria: val,
-      tipo: val,
-      titulo: val,
-      descripcion: val,
-      personal: val,
-      organismo: val,
-      magnitud: val
+    TAREA_COLUMNS.forEach((c) => {
+      const currentlyHidden = tablePrefs.hiddenColumns.includes(c.id);
+      if (val && currentlyHidden) {
+        tablePrefs.toggleColumnVisibility(c.id);
+      } else if (!val && !currentlyHidden && tablePrefs.visibleColumns.length > 1) {
+        tablePrefs.toggleColumnVisibility(c.id);
+      }
     });
   };
 
@@ -307,8 +323,13 @@ export const TareasRealizadasModule: React.FC<TareasRealizadasModuleProps> = ({
   const customDesdeTs = customDesde ? new Date(customDesde).getTime() : 0;
   const customHastaTs = customHasta ? new Date(customHasta).getTime() + 86400000 : Infinity;
 
+  useEffect(() => {
+    tablePrefs.setCurrentPage(1);
+  }, [categoryFilter, selectedReqType, period, customDesde, customHasta, searchTerm]);
+
   // Filtered and Sorted Tasks
   const filteredTasks = useMemo(() => {
+    const dir = tablePrefs.sortAsc ? 1 : -1;
     return allTasks
       .filter((task) => {
         // Category filter
@@ -347,13 +368,33 @@ export const TareasRealizadasModule: React.FC<TareasRealizadasModuleProps> = ({
         return true;
       })
       .sort((a, b) => {
-        if (sortOrder === 'DATE_DESC') return b.timestamp - a.timestamp;
-        if (sortOrder === 'DATE_ASC') return a.timestamp - b.timestamp;
-        if (sortOrder === 'REQ_TYPE') return a.tipoRequerimientoOTema.localeCompare(b.tipoRequerimientoOTema);
-        if (sortOrder === 'PERSONAL') return a.personalResponsable.localeCompare(b.personalResponsable);
-        return 0;
+        switch (tablePrefs.sortField) {
+          case 'fecha':
+            return (a.timestamp - b.timestamp) * dir;
+          case 'categoria':
+            return compareStringsNatural(a.categoria, b.categoria) * dir;
+          case 'tipo':
+            return compareStringsNatural(a.tipoRequerimientoOTema, b.tipoRequerimientoOTema) * dir;
+          case 'titulo':
+            return compareStringsNatural(a.titulo, b.titulo) * dir;
+          case 'descripcion':
+            return compareStringsNatural(a.descripcion, b.descripcion) * dir;
+          case 'personal':
+            return compareStringsNatural(a.personalResponsable, b.personalResponsable) * dir;
+          case 'organismo':
+            return compareStringsNatural(a.destinoOrganismo, b.destinoOrganismo) * dir;
+          case 'magnitud':
+            return compareStringsNatural(a.magnitud || a.estadoBadge, b.magnitud || b.estadoBadge) * dir;
+          default:
+            return (b.timestamp - a.timestamp);
+        }
       });
-  }, [allTasks, categoryFilter, selectedReqType, period, customDesdeTs, customHastaTs, searchTerm, sortOrder, startOfToday, startOfWeek, startOfMonth, startOfYear]);
+  }, [allTasks, categoryFilter, selectedReqType, period, customDesdeTs, customHastaTs, searchTerm, tablePrefs.sortField, tablePrefs.sortAsc, startOfToday, startOfWeek, startOfMonth, startOfYear]);
+
+  const paginatedTasks = useMemo(
+    () => paginateList(filteredTasks, tablePrefs.currentPage, tablePrefs.pageSize),
+    [filteredTasks, tablePrefs.currentPage, tablePrefs.pageSize]
+  );
 
   // Aggregate Metrics & Quantities
   const stats = useMemo(() => {
@@ -578,7 +619,7 @@ export const TareasRealizadasModule: React.FC<TareasRealizadasModuleProps> = ({
             title="Seleccionar datos y columnas visibles en reportes y grilla"
           >
             <SlidersHorizontal className="w-4 h-4 text-blue-500" />
-            <span>Datos a Mostrar ({Object.values(visibleColumns).filter(Boolean).length}/8)</span>
+            <span>Datos a Mostrar ({tablePrefs.visibleColumns.length}/{TAREA_COLUMNS.length})</span>
           </button>
 
           {perms.canExport && (
@@ -920,7 +961,23 @@ export const TareasRealizadasModule: React.FC<TareasRealizadasModuleProps> = ({
 
             <select
               value={sortOrder}
-              onChange={(e) => setSortOrder(e.target.value as SortOrder)}
+              onChange={(e) => {
+                const next = e.target.value as SortOrder;
+                setSortOrder(next);
+                if (next === 'DATE_DESC') {
+                  if (tablePrefs.sortField !== 'fecha' || tablePrefs.sortAsc) {
+                    if (tablePrefs.sortField !== 'fecha') tablePrefs.toggleSort('fecha');
+                    if (tablePrefs.sortAsc) tablePrefs.toggleSort('fecha');
+                  }
+                } else if (next === 'DATE_ASC') {
+                  if (tablePrefs.sortField !== 'fecha') tablePrefs.toggleSort('fecha');
+                  if (!tablePrefs.sortAsc) tablePrefs.toggleSort('fecha');
+                } else if (next === 'REQ_TYPE') {
+                  if (tablePrefs.sortField !== 'tipo') tablePrefs.toggleSort('tipo');
+                } else if (next === 'PERSONAL') {
+                  if (tablePrefs.sortField !== 'personal') tablePrefs.toggleSort('personal');
+                }
+              }}
               className="text-xs px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-700 dark:text-slate-300 font-semibold"
             >
               <option value="DATE_DESC">Fecha: Más reciente</option>
@@ -1026,38 +1083,57 @@ export const TareasRealizadasModule: React.FC<TareasRealizadasModuleProps> = ({
       {/* Main Table: TABLA DE TAREAS REALIZADAS */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
         
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-slate-900 dark:text-white">
               Tabla Oficial de Tareas Realizadas (Requerimientos y Charlas)
             </span>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 tabular-nums">
               {filteredTasks.length} registradas
             </span>
           </div>
-          <span className="text-[11px] text-slate-400">
-            Haga clic en cualquier fila para ver la ficha detallada
-          </span>
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="text-[11px] text-slate-400 hidden sm:inline">
+              Haga clic en cualquier fila para ver la ficha detallada
+            </span>
+            <TableColumnManager
+              orderedColumns={tablePrefs.orderedColumns}
+              hiddenColumns={tablePrefs.hiddenColumns}
+              onToggleVisibility={tablePrefs.toggleColumnVisibility}
+              onMoveColumn={tablePrefs.moveColumn}
+              onReorderColumns={tablePrefs.reorderColumns}
+              onReset={tablePrefs.resetPreferences}
+              sortField={tablePrefs.sortField}
+              sortAsc={tablePrefs.sortAsc}
+              onSortChange={tablePrefs.toggleSort}
+            />
+          </div>
         </div>
 
-        <div className="overflow-x-auto max-h-[620px] overflow-y-auto">
+        <div className="overflow-x-auto">
           <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
-            <thead className="sticky top-0 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 z-10">
+            <thead className="bg-slate-50 dark:bg-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
               <tr>
-                {visibleColumns.fecha !== false && <th className="p-3.5 text-center w-24">Fecha</th>}
-                {visibleColumns.categoria !== false && <th className="p-3.5">Categoría</th>}
-                {visibleColumns.tipo !== false && <th className="p-3.5">Tipo de Requerimiento / Tema</th>}
-                {visibleColumns.titulo !== false && <th className="p-3.5">Causa / Carátula / Institución</th>}
-                {visibleColumns.personal !== false && <th className="p-3.5">Efectivo Responsable</th>}
-                {visibleColumns.organismo !== false && <th className="p-3.5">Destino / Juzgado / Localidad</th>}
-                {visibleColumns.magnitud !== false && <th className="p-3.5 text-center">Magnitud / Estado</th>}
-                <th className="p-3.5 text-right w-16">Acción</th>
+                {tablePrefs.visibleColumns.map((col) => (
+                  <SortableHeader
+                    key={col.id}
+                    label={col.label}
+                    field={col.id}
+                    currentSortField={tablePrefs.sortField}
+                    sortAsc={tablePrefs.sortAsc}
+                    onSort={tablePrefs.toggleSort}
+                    className={`p-3.5 whitespace-nowrap ${
+                      col.id === 'fecha' || col.id === 'magnitud' ? 'text-center' : ''
+                    }`}
+                  />
+                ))}
+                <th className="p-3.5 text-right w-16 whitespace-nowrap">Acción</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredTasks.length === 0 ? (
+              {paginatedTasks.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-12 text-center text-slate-400">
+                  <td colSpan={tablePrefs.visibleColumns.length + 1} className="p-12 text-center text-slate-400">
                     <ClipboardCheck className="w-8 h-8 mx-auto mb-2 text-slate-300 dark:text-slate-600" />
                     <p className="font-semibold text-sm text-slate-600 dark:text-slate-400">
                       No se encontraron tareas registradas bajo los filtros seleccionados.
@@ -1068,99 +1144,114 @@ export const TareasRealizadasModule: React.FC<TareasRealizadasModuleProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredTasks.map((t) => (
-                  <tr
-                    key={t.id}
-                    onClick={() => setSelectedTask(t)}
-                    className="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer group"
-                  >
-                    {visibleColumns.fecha !== false && (
-                      <td className="p-3.5 text-center whitespace-nowrap font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                        {t.fecha}
-                      </td>
-                    )}
+                paginatedTasks.map((t) => {
+                  const renderCell = (colId: string) => {
+                    switch (colId) {
+                      case 'fecha':
+                        return (
+                          <td key={colId} className="p-3.5 text-center whitespace-nowrap font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-400">
+                            {t.fecha}
+                          </td>
+                        );
+                      case 'categoria':
+                        return (
+                          <td key={colId} className="p-3.5 whitespace-nowrap">
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                              t.categoriaKey === 'requerimiento'
+                                ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800'
+                                : 'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800'
+                            }`}>
+                              {t.categoria}
+                            </span>
+                          </td>
+                        );
+                      case 'tipo':
+                        return (
+                          <td key={colId} className="p-3.5 font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                            {t.tipoRequerimientoOTema}
+                          </td>
+                        );
+                      case 'titulo':
+                        return (
+                          <td key={colId} className="p-3.5 max-w-sm">
+                            <div className="font-semibold text-slate-900 dark:text-white line-clamp-1 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                              {t.titulo}
+                            </div>
+                            <div className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">
+                              {t.descripcion}
+                            </div>
+                          </td>
+                        );
+                      case 'descripcion':
+                        return (
+                          <td key={colId} className="p-3.5 text-slate-600 dark:text-slate-300 max-w-xs truncate" title={t.descripcion}>
+                            {t.descripcion || '-'}
+                          </td>
+                        );
+                      case 'personal':
+                        return (
+                          <td key={colId} className="p-3.5 font-medium text-slate-800 dark:text-slate-200 max-w-[160px] truncate" title={t.personalResponsable}>
+                            {t.personalResponsable}
+                          </td>
+                        );
+                      case 'organismo':
+                        return (
+                          <td key={colId} className="p-3.5 text-slate-600 dark:text-slate-400 max-w-[150px] truncate" title={t.destinoOrganismo}>
+                            {t.destinoOrganismo}
+                          </td>
+                        );
+                      case 'magnitud':
+                        return (
+                          <td key={colId} className="p-3.5 text-center whitespace-nowrap">
+                            <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
+                              {t.magnitud || t.estadoBadge}
+                            </span>
+                          </td>
+                        );
+                      default:
+                        return <td key={colId} className="p-3.5">-</td>;
+                    }
+                  };
 
-                    {visibleColumns.categoria !== false && (
-                      <td className="p-3.5 whitespace-nowrap">
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                          t.categoriaKey === 'requerimiento'
-                            ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800'
-                            : 'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800'
-                        }`}>
-                          {t.categoria}
-                        </span>
+                  return (
+                    <tr
+                      key={t.id}
+                      onClick={() => setSelectedTask(t)}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer group"
+                    >
+                      {tablePrefs.visibleColumns.map((col) => renderCell(col.id))}
+                      <td className="p-3.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedTask(t);
+                          }}
+                          className="p-1.5 text-blue-600 hover:text-blue-800 hover:bg-blue-50 dark:hover:bg-blue-950/60 rounded-lg transition-colors"
+                          title="Ver Ficha Completa de la Tarea"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
                       </td>
-                    )}
-
-                    {visibleColumns.tipo !== false && (
-                      <td className="p-3.5 font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                        {t.tipoRequerimientoOTema}
-                      </td>
-                    )}
-
-                    {visibleColumns.titulo !== false && (
-                      <td className="p-3.5 max-w-sm">
-                        <div className="font-semibold text-slate-900 dark:text-white line-clamp-1 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-                          {t.titulo}
-                        </div>
-                        <div className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">
-                          {t.descripcion}
-                        </div>
-                      </td>
-                    )}
-
-                    {visibleColumns.personal !== false && (
-                      <td className="p-3.5 font-medium text-slate-800 dark:text-slate-200 max-w-[150px] truncate" title={t.personalResponsable}>
-                        {t.personalResponsable}
-                      </td>
-                    )}
-
-                    {visibleColumns.organismo !== false && (
-                      <td className="p-3.5 text-slate-600 dark:text-slate-400 max-w-[140px] truncate" title={t.destinoOrganismo}>
-                        {t.destinoOrganismo}
-                      </td>
-                    )}
-
-                    {visibleColumns.magnitud !== false && (
-                      <td className="p-3.5 text-center whitespace-nowrap">
-                        <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
-                          {t.magnitud || t.estadoBadge}
-                        </span>
-                      </td>
-                    )}
-
-                    <td className="p-3.5 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedTask(t);
-                        }}
-                        className="p-1.5 text-blue-600 hover:text-blue-800 hover:bg-blue-50 dark:hover:bg-blue-950/60 rounded-lg transition-colors"
-                        title="Ver Ficha Completa de la Tarea"
-                      >
-                        <Eye className="w-4 h-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
 
-        {/* Footer Summary */}
-        <div className="p-4 bg-slate-50 dark:bg-slate-800/40 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500">
-          <span>
-            Mostrando <strong>{filteredTasks.length}</strong> tareas realizadas ({stats.requerimientos} requerimientos periciales y {stats.charlas} charlas).
-          </span>
-          <button
-            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-            className="text-blue-600 hover:underline font-semibold"
-          >
-            Volver al inicio ↑
-          </button>
-        </div>
+        {/* Pagination & Footer */}
+        {filteredTasks.length > 0 && (
+          <TablePagination
+            totalItems={filteredTasks.length}
+            currentPage={tablePrefs.currentPage}
+            pageSize={tablePrefs.pageSize}
+            onPageChange={tablePrefs.setCurrentPage}
+            onPageSizeChange={tablePrefs.setPageSize}
+            itemLabel="tareas"
+          />
+        )}
 
       </div>
 
@@ -1337,20 +1428,12 @@ export const TareasRealizadasModule: React.FC<TareasRealizadasModuleProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {[
-                { key: 'fecha', label: 'Fecha de Cumplimiento' },
-                { key: 'categoria', label: 'Categoría (Requerim. / Charlas)' },
-                { key: 'tipo', label: 'Tipo Requerimiento / Tema' },
-                { key: 'titulo', label: 'Causa / Carátula / Institución' },
-                { key: 'personal', label: 'Efectivo Responsable' },
-                { key: 'organismo', label: 'Destino / Juzgado / Localidad' },
-                { key: 'magnitud', label: 'Estado / Horario' }
-              ].map((col) => {
-                const isChecked = visibleColumns[col.key] !== false;
+              {TAREA_COLUMNS.map((col) => {
+                const isChecked = visibleColumns[col.id] !== false;
                 return (
                   <div
-                    key={col.key}
-                    onClick={() => toggleColumn(col.key)}
+                    key={col.id}
+                    onClick={() => toggleColumn(col.id)}
                     className={`p-3 rounded-xl border cursor-pointer select-none transition-all flex items-center justify-between text-xs ${
                       isChecked
                         ? 'border-blue-400 bg-blue-50/50 dark:bg-blue-950/30 text-blue-900 dark:text-blue-200 font-bold'
